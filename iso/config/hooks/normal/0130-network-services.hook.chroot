@@ -1,0 +1,10 @@
+#!/bin/sh
+
+set -e
+
+# NetworkManager manages every network interface on the desktop; waiting for
+# online at boot and running legacy ifupdown only delay startup.
+systemctl disable NetworkManager-wait-online.service
+if [ -e /usr/lib/systemd/system/networking.service ] || [ -e /lib/systemd/system/networking.service ]; then
+	systemctl disable networking.service
+fi
