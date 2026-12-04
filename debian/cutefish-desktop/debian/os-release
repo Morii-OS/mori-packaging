@@ -1,0 +1,9 @@
+PRETTY_NAME="Cutefish @VERSION@"
+NAME="Cutefish"
+VERSION_ID="@VERSION@"
+VERSION="@VERSION@"
+VERSION_CODENAME=trixie
+ID=cutefish
+ID_LIKE=debian
+HOME_URL="https://cutefish.org/"
+BUG_REPORT_URL="https://github.com/cutefishos/cutefish/issues"

@@ -89,6 +89,12 @@ so installed systems keep it.
 Change the project's line in `versions` and add a matching entry to its
 `debian/changelog` with `dch`.
 
+cutefish-release, built with the cutefish-desktop metapackage, names the
+system Cutefish in `/usr/lib/os-release` and takes its version from
+cutefish-desktop's, so releasing the desktop releases the system. It keeps
+Debian's `VERSION_CODENAME`, which changes only when the Debian base moves to
+its next release.
+
 ## License
 
 Each package's licence is in its `debian/copyright`.
