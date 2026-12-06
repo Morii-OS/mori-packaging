@@ -4,33 +4,44 @@
 # replaced on the server without touching the others. Further output
 # directories, from builds on other architectures, add only their
 # architecture's binary packages; the sources and the Architecture: all
-# packages come from the first:
+# packages come from the first. Packages kept from an earlier publish, which
+# debian/fetch-published.sh downloads laid out as its pool, are added as they
+# are:
 #
 #   debian/publish.sh trixie-nightly repo/          # repo/dists/trixie-nightly
 #                                                   # repo/pool/trixie-nightly
 #   debian/publish.sh --sign trixie-nightly repo/   # signed with the default
 #                                                   # GnuPG secret key
 #   debian/publish.sh trixie-nightly repo/ out/amd64 out/arm64
+#   debian/publish.sh --add published/ trixie-nightly repo/ out/amd64 out/arm64
 set -Eeuo pipefail
 
 PACKAGING="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$PACKAGING/out/debian"
 
 SIGN=false
-if [[ "${1:-}" == "--sign" ]]; then
-  SIGN=true
+ADD=()
+while [[ "${1:-}" == --* ]]; do
+  case "$1" in
+    --sign) SIGN=true ;;
+    --add) ADD+=("$(cd "${2:?--add needs a directory}" && pwd)"); shift ;;
+    *) echo "Error: unknown option $1" >&2; exit 1 ;;
+  esac
   shift
-fi
+done
 
 if (( $# < 2 )); then
-  echo "Usage: debian/publish.sh [--sign] SUITE DIRECTORY [OUT...]" >&2
+  echo "Usage: debian/publish.sh [--sign] [--add DIRECTORY]... SUITE DIRECTORY [OUT...]" >&2
   exit 1
 fi
 SUITE="$1"
 mkdir -p "$2"
 ROOT="$(cd "$2" && pwd)"
 shift 2
-OUTS=("${@:-$OUT}")
+OUTS=("$@")
+if (( ${#OUTS[@]} == 0 && ${#ADD[@]} == 0 )); then
+  OUTS=("$OUT")
+fi
 
 pool="pool/$SUITE/main"
 dists="dists/$SUITE"
@@ -59,6 +70,17 @@ for out in "${OUTS[@]}"; do
     done < <(dcmd --no-changes --no-buildinfo "$file")
   done
   first=false
+done
+
+for add in "${ADD[@]}"; do
+  for directory in "$add/$pool"/*; do
+    source="${directory##*/}"
+    if [[ -e "$ROOT/$pool/$source" ]]; then
+      echo "Error: $source was built and is also in $add" >&2
+      exit 1
+    fi
+    cp -a "$directory" "$ROOT/$pool/"
+  done
 done
 
 cd "$ROOT"

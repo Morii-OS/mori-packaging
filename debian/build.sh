@@ -19,6 +19,11 @@
 #                                              # and marked as this build,
 #                                              # e.g. 1.0~git20261020120000.1a2b3c4-1+ci20261020130000
 #   debian/build.sh --skip cutefish-webkit     # every package but this one
+#   debian/build.sh --dependents cutefish-framework
+#                                              # this one and every package
+#                                              # built against it, directly or not
+#   debian/build.sh --list --dependents settings
+#                                              # print what would be built
 set -Eeuo pipefail
 
 PACKAGING="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -29,12 +34,16 @@ INSTALL=false
 SNAPSHOT=false
 BUILD=
 SKIP=()
+DEPENDENTS=false
+LIST=false
 while [[ "${1:-}" == --* ]]; do
   case "$1" in
     --install) INSTALL=true ;;
     --snapshot) SNAPSHOT=true ;;
     --build) BUILD="${2:?--build needs an id}"; shift ;;
     --skip) SKIP+=("${2:?--skip needs a project}"); shift ;;
+    --dependents) DEPENDENTS=true ;;
+    --list) LIST=true ;;
     *) echo "Error: unknown option $1" >&2; exit 1 ;;
   esac
   shift
@@ -71,10 +80,11 @@ for project in "${ALL[@]}"; do
 done
 
 # The other projects a project's control file names in its build or runtime
-# dependencies.
+# dependencies; with a second argument of build, in its build dependencies only.
 dependencies() {
   local word
-  awk '/^[A-Za-z-]+:/ { field = ($1 == "Build-Depends:" || $1 == "Build-Depends-Indep:" || $1 == "Depends:") }
+  awk -v only="${2:-}" \
+      '/^[A-Za-z-]+:/ { field = ($1 == "Build-Depends:" || $1 == "Build-Depends-Indep:" || ($1 == "Depends:" && only != "build")) }
        field { sub(/^[A-Za-z-]+:/, ""); gsub(/\([^)]*\)|\[[^]]*\]|<[^>]*>|[,|]/, " "); print }' \
     "$PACKAGING/debian/$1/debian/control" \
     | tr -s ' \t' '\n' | while read -r word; do
@@ -104,13 +114,35 @@ for project in "${ALL[@]}"; do
   visit "$project"
 done
 
+NAMED=("$@")
+
+# The packages carry no ABI version, so a package built against an older build
+# of one of its build dependencies may not run with the new one. ORDER puts
+# every project after its build dependencies, so one pass reaches them all.
+if [[ "$DEPENDENTS" == true ]]; then
+  for project in "${ORDER[@]}"; do
+    [[ " ${NAMED[*]} " == *" $project "* ]] && continue
+    for dependency in $(dependencies "$project" build); do
+      if [[ " ${NAMED[*]} " == *" $dependency "* ]]; then
+        NAMED+=("$project")
+        break
+      fi
+    done
+  done
+fi
+
 PROJECTS=()
 for project in "${ORDER[@]}"; do
   [[ " ${SKIP[*]} " == *" $project "* ]] && continue
-  if (( $# == 0 )) || [[ " $* " == *" $project "* ]]; then
+  if (( ${#NAMED[@]} == 0 )) || [[ " ${NAMED[*]} " == *" $project "* ]]; then
     PROJECTS+=("$project")
   fi
 done
+
+if [[ "$LIST" == true ]]; then
+  echo "${PROJECTS[*]}"
+  exit 0
+fi
 
 echo "Build order: ${PROJECTS[*]}"
 

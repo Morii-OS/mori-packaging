@@ -11,6 +11,11 @@ on:
   schedule:
     - cron: "0 18 * * *"
   workflow_dispatch:
+    inputs:
+      everything:
+        description: Rebuild every package, changed or not
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,6 +27,7 @@ concurrency:
 env:
   SUITE: trixie-nightly
   BUCKET: cutefish-deb
+  PUBLISHED: https://download.cutefish.org/debian
 
 jobs:
   changes:
@@ -31,13 +37,21 @@ jobs:
       changed: ${{ steps.compare.outputs.changed }}
       commits: ${{ steps.compare.outputs.commits }}
       build: ${{ steps.compare.outputs.build }}
+      published: ${{ steps.compare.outputs.published }}
+      projects: ${{ steps.compare.outputs.projects }}
+      webkit: ${{ steps.compare.outputs.webkit }}
+      reuse: ${{ steps.compare.outputs.reuse }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Compare with the published build
         id: compare
+        env:
+          EVERYTHING: ${{ inputs.everything }}
         run: |
           echo "packaging $GITHUB_SHA" > commits
           while read -r project _; do
@@ -49,15 +63,81 @@ jobs:
           done < versions
           cat commits
 
-          # The nightly run builds only when a commit moved since the last
-          # publish; a push or a manual run always builds.
-          changed=true
-          if [[ "$GITHUB_EVENT_NAME" == schedule ]] \
-             && curl -fsSL "https://download.cutefish.org/debian/dists/$SUITE/commits" | cmp -s - commits; then
-            changed=false
-            echo "Nothing changed since the last publish." >> "$GITHUB_STEP_SUMMARY"
+          curl -fsSL "$PUBLISHED/dists/$SUITE/commits" > published-commits || : > published-commits
+          curl -fsSL "$PUBLISHED/dists/$SUITE/main/source/Sources.xz" | xz -d > published-sources || : > published-sources
+          published="$(awk '$1 == "packaging" { print $2 }' published-commits)"
+
+          # Everything is built when there is no publish to compare with, or
+          # when what every package is built with changed.
+          everything=false
+          if [[ "$EVERYTHING" == true || -z "$published" || ! -s published-sources ]] \
+             || ! git cat-file -e "$published^{commit}" 2>/dev/null \
+             || ! git diff --quiet "$published" HEAD -- versions debian/build.sh; then
+            everything=true
           fi
-          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
+          # Otherwise a project is built when its commit or its packaging moved
+          # since the last publish, or when the publish lacks it; build.sh adds
+          # every project built against one of those. The rest are taken from
+          # the publish as they are.
+          changed=()
+          republish=false
+          if [[ "$everything" == false ]]; then
+            while read -r project _; do
+              [[ -z "$project" || "$project" == \#* ]] && continue
+              source="$(sed -n 's/^Source: //p' "debian/$project/debian/control")"
+              if ! grep -qx "Package: $source" published-sources \
+                 || ! git diff --quiet "$published" HEAD -- "debian/$project" \
+                 || [[ "$(grep "^$project " commits)" != "$(grep "^$project " published-commits)" ]]; then
+                changed+=("$project")
+              fi
+            done < versions
+
+            # A change to how the repository is put together publishes it
+            # again, even with nothing to build.
+            if ! git diff --quiet "$published" HEAD -- debian/publish.sh debian/fetch-published.sh .github/workflows/build.yml; then
+              republish=true
+            fi
+          fi
+
+          if [[ "$everything" == true ]]; then
+            projects="$(debian/build.sh --list)"
+          elif (( ${#changed[@]} > 0 )); then
+            projects="$(debian/build.sh --list --dependents "${changed[@]}")"
+          else
+            projects=
+          fi
+
+          webkit=false
+          build=()
+          for project in $projects; do
+            if [[ "$project" == cutefish-webkit ]]; then
+              webkit=true
+            else
+              build+=("$project")
+            fi
+          done
+
+          reuse=()
+          while read -r project _; do
+            [[ -z "$project" || "$project" == \#* ]] && continue
+            [[ " $projects " == *" $project "* ]] || reuse+=("$project")
+          done < versions
+
+          if [[ -n "$projects" || "$republish" == true ]]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+          echo "projects=${build[*]}" >> "$GITHUB_OUTPUT"
+          echo "webkit=$webkit" >> "$GITHUB_OUTPUT"
+          echo "reuse=${reuse[*]}" >> "$GITHUB_OUTPUT"
+          {
+            echo "Built: ${projects:-nothing}"
+            echo
+            echo "Taken from the last publish: ${reuse[*]:-nothing}"
+          } >> "$GITHUB_STEP_SUMMARY"
           echo "build=$(date -u +%Y%m%d%H%M%S)" >> "$GITHUB_OUTPUT"
           {
             echo "commits<<EOF"
@@ -69,7 +149,7 @@ jobs:
   build:
     name: Debian 13 ${{ matrix.arch }}
     needs: changes
-    if: needs.changes.outputs.changed == 'true'
+    if: needs.changes.outputs.projects != ''
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 300
     strategy:
@@ -94,9 +174,10 @@ jobs:
       - name: Check out the projects
         env:
           COMMITS: ${{ needs.changes.outputs.commits }}
+          PROJECTS: ${{ needs.changes.outputs.projects }}
         run: |
           echo "$COMMITS" | while read -r project commit; do
-            [[ "$project" == packaging || "$project" == cutefish-webkit ]] && continue
+            [[ " $PROJECTS " == *" $project "* ]] || continue
             git init --quiet "$project"
             git -C "$project" fetch --quiet --depth 1 "https://github.com/cutefishos/$project.git" "$commit"
             git -C "$project" checkout --quiet --detach FETCH_HEAD
@@ -104,25 +185,34 @@ jobs:
 
       # Skia's GN binary is built for the runner's architecture.
       - name: Cache Skia
+        if: contains(format(' {0} ', needs.changes.outputs.projects), ' cutefish-toolkit ')
         uses: actions/cache@v6
         with:
           path: cutefish-toolkit/third_party/skia
           key: skia-${{ matrix.arch }}-${{ hashFiles('cutefish-toolkit/scripts/fetch-skia.sh') }}
 
       - name: Fetch Skia
+        if: contains(format(' {0} ', needs.changes.outputs.projects), ' cutefish-toolkit ')
         run: cutefish-toolkit/scripts/fetch-skia.sh
 
       - name: Fetch PDFium
+        if: contains(format(' {0} ', needs.changes.outputs.projects), ' cutefish-framework ')
         run: cutefish-framework/scripts/fetch-pdfium.sh
 
       - name: Build
         env:
           BUILD: ${{ needs.changes.outputs.build }}
+          PROJECTS: ${{ needs.changes.outputs.projects }}
+          REUSE: ${{ needs.changes.outputs.reuse }}
         run: |
           docker run --rm \
             -v "$PWD:/work" \
             -w /work \
             -e BUILD \
+            -e PROJECTS \
+            -e REUSE \
+            -e SUITE \
+            -e PUBLISHED \
             debian:trixie \
             bash -euo pipefail -c '
               apt-get update
@@ -139,8 +229,17 @@ jobs:
               # cutefish-ghostty-vt builds with a pinned Zig, which Debian does not package.
               export PATH="$(packaging/debian/cutefish-ghostty-vt/fetch-zig.sh /opt):$PATH"
 
+              # Build dependencies that are not built here come from the
+              # last publish.
+              if [[ -n "$REUSE" ]]; then
+                curl -fsSL -o /usr/share/keyrings/cutefish.asc "$PUBLISHED/cutefish.asc"
+                echo "deb [signed-by=/usr/share/keyrings/cutefish.asc] $PUBLISHED $SUITE main" \
+                  > /etc/apt/sources.list.d/cutefish.list
+                apt-get update
+              fi
+
               git config --global --add safe.directory "*"
-              packaging/debian/build.sh --install --snapshot --build "$BUILD" --skip cutefish-webkit
+              packaging/debian/build.sh --install --snapshot --build "$BUILD" $PROJECTS
             '
           sudo chown -R "$(id -u):$(id -g)" packaging/out
 
@@ -154,12 +253,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # WebKit takes hours to build, so it has a job of its own and is rebuilt
-  # only when its commit or its packaging changes.
+  # WebKit takes hours to build, so it has a job of its own, and a build that
+  # did not reach the publish is kept for the next run.
   webkit:
     name: WebKit ${{ matrix.arch }}
     needs: changes
-    if: needs.changes.outputs.changed == 'true'
+    if: needs.changes.outputs.webkit == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
     strategy:
@@ -238,9 +337,15 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The build jobs may have been skipped, which by default skips every job
+  # after them.
   repository:
     name: Repository
     needs: [changes, build, webkit]
+    if: >-
+      !cancelled()
+      && needs.changes.outputs.changed == 'true'
+      && !contains(needs.*.result, 'failure')
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -254,12 +359,14 @@ jobs:
           path: packaging
 
       - name: Download packages
+        if: needs.build.result == 'success'
         uses: actions/download-artifact@v8
         with:
           pattern: packages-*
           path: out
 
       - name: Download WebKit
+        if: needs.webkit.result == 'success'
         uses: actions/download-artifact@v8
         with:
           pattern: webkit-*
@@ -268,8 +375,26 @@ jobs:
       - name: Add WebKit
         run: |
           for arch in amd64 arm64; do
-            cp "out/webkit-$arch"/* "out/packages-$arch/"
+            mkdir -p "out/packages-$arch"
+            if [[ -d "out/webkit-$arch" ]]; then
+              cp "out/webkit-$arch"/* "out/packages-$arch/"
+            fi
           done
+
+      - name: Take the rest from the last publish
+        if: needs.changes.outputs.reuse != ''
+        env:
+          REUSE: ${{ needs.changes.outputs.reuse }}
+          COMPARED: ${{ needs.changes.outputs.published }}
+        run: |
+          # A run re-run after a later publish would mix its packages with
+          # ones built against newer dependencies.
+          current="$(curl -fsSL "$PUBLISHED/dists/$SUITE/commits" | awk '$1 == "packaging" { print $2 }')"
+          if [[ "$current" != "$COMPARED" ]]; then
+            echo "The repository was published again since this run compared with it; start a new run." >&2
+            exit 1
+          fi
+          packaging/debian/fetch-published.sh "$PUBLISHED" "$SUITE" published $REUSE
 
       # The amd64 build provides the sources and the Architecture: all
       # packages.
@@ -277,11 +402,24 @@ jobs:
         env:
           SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
         run: |
+          # Built packages first, amd64 before arm64, then the ones taken
+          # from the last publish.
+          inputs=()
+          if [[ -d published ]]; then
+            inputs+=(--add published)
+          fi
+          inputs+=("$SUITE" repo)
+          for arch in amd64 arm64; do
+            if compgen -G "out/packages-$arch/*.changes" > /dev/null; then
+              inputs+=("out/packages-$arch")
+            fi
+          done
+
           docker run --rm \
             -v "$PWD:/work" \
             -w /work \
             -e SIGNING_KEY \
-            -e SUITE \
+            -e INPUTS="${inputs[*]}" \
             debian:trixie \
             bash -euo pipefail -c '
               apt-get update
@@ -293,9 +431,9 @@ jobs:
 
               if [[ -n "$SIGNING_KEY" ]]; then
                 gpg --batch --import <<< "$SIGNING_KEY"
-                packaging/debian/publish.sh --sign "$SUITE" repo out/packages-amd64 out/packages-arm64
+                packaging/debian/publish.sh --sign $INPUTS
               else
-                packaging/debian/publish.sh "$SUITE" repo out/packages-amd64 out/packages-arm64
+                packaging/debian/publish.sh $INPUTS
               fi
             '
 
@@ -336,6 +474,7 @@ jobs:
   install:
     name: Install ${{ matrix.arch }}
     needs: repository
+    if: ${{ !cancelled() && needs.repository.result == 'success' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
@@ -374,6 +513,7 @@ jobs:
   publish:
     name: Publish
     needs: install
+    if: ${{ !cancelled() && needs.install.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read

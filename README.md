@@ -57,9 +57,11 @@ with the default GnuPG key.
 
 ## APT repository
 
-CI builds snapshots of every package each night and publishes them;
-cutefish-webkit, which takes hours to build, is rebuilt only when its commit or
-its packaging changes:
+CI builds snapshots each night and on each push here, and publishes them. It
+builds only the packages whose commit or packaging changed since the last
+publish, along with every package built against one of them, and takes the
+rest from the last publish as they are; a change to `versions` or
+`debian/build.sh` rebuilds everything:
 
 ```
 sudo curl -fsSLo /etc/apt/keyrings/cutefish.asc https://download.cutefish.org/debian/cutefish.asc
