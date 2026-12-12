@@ -19,6 +19,7 @@ Homepage: https://github.com/cutefishos/xdg-desktop-portal-cutefish
 Package: xdg-desktop-portal-cutefish
 Architecture: any
 Depends: xdg-desktop-portal,
+         desktop-file-utils,
          cutefish-toolkit,
          ${misc:Depends},
          ${shlibs:Depends}
