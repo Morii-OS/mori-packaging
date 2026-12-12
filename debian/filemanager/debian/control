@@ -26,6 +26,7 @@ Package: cutefish-filemanager
 Architecture: any
 Depends: udisks2,
          eject,
+         libfile-mimeinfo-perl,
          fuse3,
          cutefish-toolkit,
          cutefish-framework,
