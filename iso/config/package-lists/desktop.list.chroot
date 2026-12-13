@@ -67,6 +67,12 @@ publicsuffix
 avahi-daemon
 libnss-mdns
 
+# Printing: the print service with the network and USB discovery and colour management it recommends
+cups
+cups-browsed
+ipp-usb
+colord
+
 # Mobile broadband
 modemmanager
 usb-modeswitch
