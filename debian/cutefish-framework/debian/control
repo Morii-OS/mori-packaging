@@ -39,3 +39,5 @@ Depends: cutefish-toolkit,
 Breaks: libcutefish
 Replaces: libcutefish
 Description: CutefishOS Framework
+ Shared libraries for desktop services, file operations and PDF rendering
+ in Cutefish applications.

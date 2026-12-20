@@ -23,3 +23,5 @@ Architecture: any
 Depends: ${misc:Depends},
          ${shlibs:Depends}
 Description: CutefishOS Qt Plugins
+ Integrates Qt applications with the desktop theme, scrolling behavior
+ and image formats.

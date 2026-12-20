@@ -17,3 +17,4 @@ Depends: cutefish-toolkit,
          ${misc:Depends},
          ${shlibs:Depends}
 Description: CutefishOS Text Editor
+ Open, edit and save plain text files.

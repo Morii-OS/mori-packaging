@@ -34,3 +34,5 @@ Depends: udisks2,
          ${misc:Depends},
          ${shlibs:Depends}
 Description: CutefishOS File Manager
+ Browse folders, manage files and removable drives, and display files
+ on the desktop.

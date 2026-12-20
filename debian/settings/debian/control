@@ -27,4 +27,6 @@ Depends: power-profiles-daemon,
          cutefish-wallpapers,
          ${misc:Depends},
          ${shlibs:Depends}
-Description: Cutefish Settings
+Description: system settings for the Cutefish desktop
+ Configure displays, sound, network connections, appearance and other
+ desktop preferences.

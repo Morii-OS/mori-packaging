@@ -18,3 +18,4 @@ Depends: cutefish-toolkit,
          ${misc:Depends},
          ${shlibs:Depends}
 Description: CutefishOS Calendar
+ Browse dates and manage events in the desktop calendar.

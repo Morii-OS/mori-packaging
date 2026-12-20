@@ -40,3 +40,5 @@ Depends: accountsservice,
 Recommends: va-driver-all | va-driver,
             systemd-coredump
 Description: CutefishOS System Components
+ Provides the desktop session, system services and application launcher
+ support for Cutefish.

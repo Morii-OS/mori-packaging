@@ -19,3 +19,4 @@ Depends: cutefish-toolkit,
          ${misc:Depends},
          ${shlibs:Depends}
 Description: CutefishOS Preview
+ View images and PDF documents, zoom in and browse document pages.

@@ -11,3 +11,4 @@ Package: cutefish-wallpapers
 Architecture: all
 Depends: ${misc:Depends}
 Description: CutefishOS Wallpapers
+ A collection of background images for the Cutefish desktop and lock screen.

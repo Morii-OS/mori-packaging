@@ -18,3 +18,4 @@ Depends: cutefish-toolkit,
          ${misc:Depends},
          ${shlibs:Depends}
 Description: CutefishOS Video Player
+ Play local video files and control playback, volume and subtitles.

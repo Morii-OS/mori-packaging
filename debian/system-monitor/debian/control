@@ -16,3 +16,4 @@ Depends: cutefish-toolkit,
          ${misc:Depends},
          ${shlibs:Depends}
 Description: CutefishOS System Monitor
+ Monitor CPU and memory usage and inspect running processes.

@@ -19,3 +19,4 @@ Depends: cutefish-toolkit,
          ${shlibs:Depends}
 Provides: x-terminal-emulator
 Description: CutefishOS Terminal
+ Run interactive shells and command-line programs in a terminal window.
