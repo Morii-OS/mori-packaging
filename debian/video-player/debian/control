@@ -5,8 +5,13 @@ Maintainer: Reion Wong <reionwong@gmail.com>
 Build-Depends: cmake,
                debhelper-compat (= 13),
                cutefish-toolkit,
+               libavcodec-dev,
+               libavformat-dev,
+               libavutil-dev,
                libicu-dev,
                libmpv-dev (>= 0.35),
+               libpng-dev,
+               libswscale-dev,
                pkg-config
 Standards-Version: 4.7.2
 Homepage: https://github.com/cutefishos/video-player
