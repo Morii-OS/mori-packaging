@@ -5,6 +5,7 @@ Maintainer: Reion Wong <reionwong@gmail.com>
 Build-Depends: cmake,
                debhelper-compat (= 13),
                cutefish-toolkit,
+               libicu-dev,
                pkg-config
 Standards-Version: 4.7.2
 Homepage: https://github.com/cutefishos/cutefish-installer
@@ -12,6 +13,8 @@ Homepage: https://github.com/cutefishos/cutefish-installer
 Package: cutefish-installer
 Architecture: any
 Depends: cutefish-toolkit,
+         cryptsetup-initramfs,
+         dmsetup,
          dosfstools,
          e2fsprogs,
          fdisk,
