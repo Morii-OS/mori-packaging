@@ -1,9 +1,17 @@
-PRETTY_NAME="Cutefish @VERSION@"
-NAME="Cutefish"
+# Mori OS. Based on the Cutefish desktop; the underlying components keep
+# their original cutefish identifiers. ID=mori requires components that
+# recognise Mori as the desktop's own system, as mori-files and
+# mori-settings do; ID_LIKE and VERSION_CODENAME stay Debian's so the
+# system remains an ordinary Debian for every other consumer.
+PRETTY_NAME="Mori OS @VERSION@"
+NAME="Mori OS"
 VERSION_ID="@VERSION@"
 VERSION="@VERSION@"
 VERSION_CODENAME=trixie
-ID=cutefish
+ID=mori
 ID_LIKE=debian
-HOME_URL="https://cutefish.org/"
-BUG_REPORT_URL="https://github.com/cutefishos/cutefish/issues"
+HOME_URL="https://github.com/Morii-OS"
+DOCUMENTATION_URL="https://github.com/Morii-OS/mori-os/tree/main/docs"
+SUPPORT_URL="https://github.com/Morii-OS/mori-os/issues"
+BUG_REPORT_URL="https://github.com/Morii-OS/mori-os/issues"
+PRIVACY_POLICY_URL="https://github.com/Morii-OS/mori-os"
