@@ -110,6 +110,9 @@ appmenu-gtk3-module
 ntfs-3g
 exfatprogs
 systemd-cryptsetup
+cryptsetup-initramfs
+console-setup
+kbd
 libmtp-runtime
 usbmuxd
 
