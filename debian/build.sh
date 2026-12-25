@@ -27,6 +27,10 @@
 #   debian/build.sh --map                      # print which checkout each
 #                                              # project resolves to, and check
 #                                              # that it is usable; build nothing
+#
+# A project named in a debian/<project>/MISSING.md file has no Mori sources and
+# is left out of every build, with the reason printed. Use --skip for a project
+# you are leaving out yourself.
 set -Eeuo pipefail
 
 PACKAGING="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -91,11 +95,22 @@ if [[ -f "$PACKAGING/project-map" ]]; then
   done < "$PACKAGING/project-map"
 fi
 
+# A project Mori has no sources for is written up in debian/<project>/MISSING.md.
+# Such a project is left out of every build, host and CI alike, and said so:
+# taking its code from upstream instead would publish someone else's work under
+# a Mori version number.
+declare -A GAP=()
+for project in "${ALL[@]}"; do
+  [[ -f "$PACKAGING/debian/$project/MISSING.md" ]] && GAP[$project]=true
+done
+
 if [[ "$MAP" == true ]]; then
   status=0
   for project in "${ALL[@]}"; do
     dir="${LOCAL[$project]:-$project}"
-    if [[ -f "$PACKAGING/debian/$project/upstream" ]]; then
+    if [[ -n "${GAP[$project]:-}" ]]; then
+      printf 'gap      %-28s no Mori sources; see debian/%s/MISSING.md\n' "$project" "$project"
+    elif [[ -f "$PACKAGING/debian/$project/upstream" ]]; then
       printf 'tarball  %-28s built from pinned release tarballs, no checkout\n' "$project"
     elif [[ "$(cat "$PACKAGING/debian/$project/debian/source/format" 2>/dev/null)" == "3.0 (native)" ]]; then
       printf 'native   %-28s built from packaging alone, no checkout\n' "$project"
@@ -177,11 +192,20 @@ if [[ "$DEPENDENTS" == true ]]; then
 fi
 
 PROJECTS=()
+SKIPPED=()
 for project in "${ORDER[@]}"; do
+  [[ -n "${GAP[$project]:-}" ]] && { SKIPPED+=("$project"); continue; }
   [[ " ${SKIP[*]} " == *" $project "* ]] && continue
   if (( ${#NAMED[@]} == 0 )) || [[ " ${NAMED[*]} " == *" $project "* ]]; then
     PROJECTS+=("$project")
   fi
+done
+
+for project in "${NAMED[@]}"; do
+  [[ -z "${GAP[$project]:-}" ]] || {
+    echo "Error: $project is named explicitly but has no Mori sources; see debian/$project/MISSING.md" >&2
+    echo "       leaving it out of a build needs no option at all." >&2
+    exit 1; }
 done
 
 if [[ "$LIST" == true ]]; then
@@ -190,6 +214,17 @@ if [[ "$LIST" == true ]]; then
 fi
 
 echo "Build order: ${PROJECTS[*]}"
+if (( ${#SKIPPED[@]} > 0 )); then
+  echo "Skipped, no Mori sources: ${SKIPPED[*]}"
+  for project in "${SKIPPED[@]}"; do
+    echo "  see debian/$project/MISSING.md"
+  done
+fi
+
+if (( ${#PROJECTS[@]} == 0 )); then
+  echo "Nothing to build."
+  exit 0
+fi
 
 if [[ "$INSTALL" == true ]]; then
   command -v mk-build-deps >/dev/null && dpkg -s equivs >/dev/null 2>&1 \
@@ -262,7 +297,8 @@ for project in "${PROJECTS[@]}"; do
   if [[ "$native" == false && "$released" == false ]] && ! git -C "$src" rev-parse --verify --quiet HEAD >/dev/null; then
     echo "Error: $project resolves to $src, which is not a git checkout with a commit" >&2
     echo "       project-map gives it the directory \"${LOCAL[$project]:-$project}\"; run debian/build.sh --map to see every resolution" >&2
-    echo "       if the checkout is missing on purpose, see debian/$project/MISSING.md and pass --skip $project" >&2
+    echo "       if the checkout is missing on purpose, pass --skip $project; if Mori has" >&2
+    echo "       no repository for it at all, write that up in debian/$project/MISSING.md" >&2
     exit 1
   fi
 

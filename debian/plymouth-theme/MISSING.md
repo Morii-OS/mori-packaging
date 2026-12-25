@@ -5,15 +5,36 @@ organisation has no matching checkout, so `build.sh` cannot build it. This is th
 one entry in the whole set that the name resolution in `../../project-map` cannot
 fix, because there is nothing to point it at.
 
-Run a full build with:
+Nothing needs to be done to build around it. `build.sh` treats the presence of
+this file as the signal to leave the project out of every build, host and CI
+alike, and prints the reason:
 
-```shell
-debian/build.sh --skip plymouth-theme
+```console
+$ debian/build.sh
+Build order: cutefish-toolkit cutefish-framework ...
+Skipped, no Mori sources: plymouth-theme
+  see debian/plymouth-theme/MISSING.md
 ```
 
-`debian/build.sh --map` reports it as `MISSING` and exits non-zero, so the gap
-cannot be overlooked, and CI is expected to skip it the same way rather than to
-build something else in its place.
+`debian/build.sh --map` lists it as `gap`, and naming it on the command line is an
+error rather than a silent omission. CI asks the same question through
+`debian/project-source.sh`, which exits 3 for this project, so the `Changes` job
+reports `skip plymouth-theme: ... has no Mori repository` and neither builds it nor
+counts it as a package to take from a previous publish. Fetching
+`cutefishos/plymouth-theme` in its place is not an option the tooling offers: that
+would put upstream code in a Mori archive under a Mori version number.
+
+## What it costs
+
+`cutefish-desktop` — the metapackage an ISO installs — names
+`cutefish-plymouth-theme` in its `Depends`, in
+`debian/cutefish-desktop/debian/control`. So an archive of Mori-built packages
+cannot satisfy `apt-get install cutefish-desktop` while this gap is open, and a
+Mori boot falls back to whatever Plymouth theme Debian ships. The CI `Install` job
+leaves `cutefish-desktop` out of the list it installs, with a comment pointing
+here. The dependency itself is left in place: dropping it means bumping
+`cutefish-desktop` in `versions`, which changes what every consumer of the archive
+sees, and a Mori boot splash is what the product wants in the end anyway.
 
 ## Why it was not migrated with the others
 
@@ -53,6 +74,7 @@ file of our own and putting it on someone else's art would be inventing a licens
 3. **Ask the upstream author.** The packaging `Maintainer` is Reion Wong
    <reionwong@gmail.com>, who can confirm the intended terms in one message.
 
-Until one of those happens this stays a documented exclusion. The boot splash is
-not needed to build or run any other Mori component, so nothing else is waiting on
-it.
+Until one of those happens this stays a documented exclusion. Nothing but
+`cutefish-desktop` depends on it, so no component build or run is waiting on it;
+what is waiting is a complete metapackage, which is an ISO concern and belongs to
+Phase 4.
