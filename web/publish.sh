@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
-# Writes the front page of download.cutefish.org from the ISOs published in
-# the bucket and uploads it, with the R2 credentials of the environment.
+# Writes the Mori OS download page from the ISOs published in the bucket and
+# uploads it, with the R2 credentials of the environment.
 #
-#   web/publish.sh BUCKET
+#   MORI_DOWNLOAD_BASE=https://downloads.mori.example/iso/nightly \
+#     web/publish.sh BUCKET
 set -Eeuo pipefail
 
 BUCKET="$1"
-BASE=https://download.cutefish.org/iso/nightly
+
+# Where the published ISOs are readable over HTTPS. There is no default: this
+# script used to point at the upstream project's download host, which would
+# have Mori's front page list another distribution's images.
+: "${MORI_DOWNLOAD_BASE:?MORI_DOWNLOAD_BASE is required, e.g. https://downloads.example/iso/nightly}"
+BASE="${MORI_DOWNLOAD_BASE%/}"
 
 s3() { aws s3 --endpoint-url "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com" "$@"; }
 

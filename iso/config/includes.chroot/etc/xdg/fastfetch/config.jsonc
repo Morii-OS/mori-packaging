@@ -1,13 +1,17 @@
 {
+  // The Mori Bloom, drawn from the geometry in
+  // https://github.com/Morii-OS/mori-boot-theme docs/IDENTITY.md and rendered
+  // by its artwork/fastfetch-logo.py; the colours are the Bloom palette in the
+  // same document, held here rather than in the file so a theme can change them.
   "logo": {
     "type": "file",
-    "source": "/usr/share/cutefish/fastfetch/logo.txt",
+    "source": "/usr/share/mori/fastfetch/logo.txt",
     "color": {
-      "1": "38;2;0;192;255",
-      "2": "38;2;21;166;255",
-      "3": "38;2;43;140;255",
-      "4": "38;2;64;114;255",
-      "5": "38;2;85;88;255"
+      "1": "38;2;47;91;88",
+      "2": "38;2;79;139;134",
+      "3": "38;2;111;138;108",
+      "4": "38;2;159;183;154",
+      "5": "38;2;255;243;226"
     },
     "padding": { "top": 1, "left": 2, "right": 3 }
   },
