@@ -3,8 +3,11 @@
 #
 # MORI_APT_LINE is required and must name a package archive Mori operates, e.g.
 #
-#   MORI_APT_LINE="deb [signed-by=/usr/share/keyrings/mori.asc] https://dl.mori-os.org/debian trixie main"
-#   MORI_APT_KEY=https://dl.mori-os.org/mori.asc  ./build.sh
+#   MORI_APT_LINE="deb [signed-by=/usr/share/keyrings/mori.asc] https://downloads.example/debian trixie main"
+#   MORI_APT_KEY=https://downloads.example/mori.asc  ./build.sh
+#
+# The hosts are examples: Mori runs no archive yet, so a build needs the
+# operator to say where one is.
 #
 # There is no default. Mori runs no archive yet, so an unattended build is not
 # possible, and the line that used to make one work pointed at
@@ -32,6 +35,16 @@ case "$MORI_APT_LINE" in
         echo "MORI_APT_LINE names an archive Mori does not operate:" >&2
         echo "  $MORI_APT_LINE" >&2
         echo "A Mori image must install from a repository Mori builds and signs." >&2
+        exit 1
+        ;;
+esac
+
+# The key is checked with it: a Mori archive signed with a key pulled from
+# upstream would be the same arrangement wearing a different filename.
+case "${MORI_APT_KEY:-}" in
+    *cutefish*)
+        echo "MORI_APT_KEY comes from a host Mori does not operate:" >&2
+        echo "  $MORI_APT_KEY" >&2
         exit 1
         ;;
 esac
