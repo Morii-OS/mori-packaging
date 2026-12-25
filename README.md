@@ -93,6 +93,14 @@ sudo apt update
 sudo apt install cutefish-desktop
 ```
 
+Installing the metapackage is itself what adds an archive: `cutefish-desktop`
+ships `debian/cutefish-reef.sources` as `/etc/apt/sources.list.d/cutefish-reef.sources`
+plus its keyring, so a system that installs it keeps pulling from
+`download.cutefish.org` even when the packages came from here. That file is a
+conffile, so a rebuild does not overwrite an edit — nor does it fix the URL. A
+Mori archive needs its own host, key and `.sources`, and until it has them this
+repository should say so rather than quietly republish upstream's.
+
 Once a Mori archive does exist, a run takes unchanged packages from the last
 publish instead of rebuilding them: only what changed, plus everything built
 against it. A change to `versions` or `debian/build.sh` rebuilds the lot.
