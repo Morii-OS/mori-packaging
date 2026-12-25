@@ -82,24 +82,25 @@ with the default GnuPG key.
 Mori publishes no APT repository, and CI cannot: the bucket variables are empty
 and the publish steps refuse to run without them. What CI does on a push or the
 nightly schedule is build from `Morii-OS/*` sources and leave the result as an
-artifact. Publishing takes a `workflow_dispatch` with `publish: true`, and the
-download URL quoted below is Cutefish's, not Mori's:
+artifact, so installing Mori today means taking the `.deb` files out of a run's
+artifacts and installing those.
 
-```
-sudo curl -fsSLo /etc/apt/keyrings/cutefish.asc https://download.cutefish.org/debian/cutefish.asc
-echo "deb [signed-by=/etc/apt/keyrings/cutefish.asc] https://download.cutefish.org/debian trixie-nightly main" \
-  | sudo tee /etc/apt/sources.list.d/cutefish.list
-sudo apt update
-sudo apt install cutefish-desktop
-```
+Upstream's archive is Cutefish's own, with Cutefish's key and Cutefish's
+packages, and nothing in this repository points at it any more:
 
-Installing the metapackage is itself what adds an archive: `cutefish-desktop`
-ships `debian/cutefish-reef.sources` as `/etc/apt/sources.list.d/cutefish-reef.sources`
-plus its keyring, so a system that installs it keeps pulling from
-`download.cutefish.org` even when the packages came from here. That file is a
-conffile, so a rebuild does not overwrite an edit — nor does it fix the URL. A
-Mori archive needs its own host, key and `.sources`, and until it has them this
-repository should say so rather than quietly republish upstream's.
+- `cutefish-desktop` used to ship `cutefish-reef.sources` and its keyring as
+  conffiles under `/etc/apt/sources.list.d`, so every system that installed the
+  metapackage kept pulling from `download.cutefish.org` even when the packages
+  came from here. Being conffiles, a rebuild neither overwrote an edit nor
+  fixed the URL. They are gone; a Mori archive needs its own host, key and
+  `.sources`, and until it has them the metapackage adds none.
+- `iso/build.sh` renders its archive list from `MORI_APT_LINE`, refuses a line
+  naming upstream's host, and fails when the variable is unset.
+- `web/publish.sh` needs `MORI_DOWNLOAD_BASE` for the same reason, and
+  `web/index.sh` prints that Mori publishes no repository unless
+  `MORI_APT_LINE`, `MORI_FINGERPRINT` and `MORI_KEY_URL` are all set.
+- `debian/fetch-published.sh` takes its URL as an argument and has no default,
+  which is how a Mori archive gets compared against upstream's.
 
 Once a Mori archive does exist, a run takes unchanged packages from the last
 publish instead of rebuilding them: only what changed, plus everything built
@@ -109,13 +110,18 @@ archive configured fails rather than falling back to upstream's.
 
 ## ISO
 
-The ISO installs `cutefish-desktop` from download.cutefish.org, and Mori has
-published no ISO — `iso.yml` builds one as an artifact and only writes it to a
-bucket on a `publish: true` dispatch with `BUCKET` set. To build it locally for
-the machine's architecture, as root:
+The ISO installs `cutefish-desktop` from the archive named by `MORI_APT_LINE`,
+rendered into `iso/config/archives/mori.list.chroot` from
+`mori.list.chroot.in`. `iso.yml` reads that value from the repository variable
+of the same name and gates the build job on it, so a run with no configured
+archive reports the build as **skipped**, never green; Mori has published no
+ISO. A run builds an image as an artifact and only writes it to a bucket on a
+`publish: true` dispatch with `BUCKET` set. To build locally for the machine's
+architecture, as root:
 
 ```shell
-iso/build.sh
+MORI_APT_LINE='deb [signed-by=/usr/share/keyrings/mori.asc] https://downloads.example/debian trixie main' \
+MORI_APT_KEY=https://downloads.example/mori.asc iso/build.sh
 ```
 
 The live session needs atomic KMS, which the compositor requires. Nouveau
@@ -128,11 +134,14 @@ so installed systems keep it.
 Change the project's line in `versions` and add a matching entry to its
 `debian/changelog` with `dch`.
 
-cutefish-release, built with the cutefish-desktop metapackage, names the
-system Cutefish in `/usr/lib/os-release` and takes its version from
-cutefish-desktop's, so releasing the desktop releases the system. It keeps
-Debian's `VERSION_CODENAME`, which changes only when the Debian base moves to
-its next release.
+cutefish-release, built with the cutefish-desktop metapackage, names the system
+Mori OS in `/usr/lib/os-release` — `ID=mori`, Mori's home, support and issue
+URLs — and takes its version from cutefish-desktop's, so releasing the desktop
+releases the system. It keeps Debian's `VERSION_CODENAME` and its
+`ID_LIKE=debian`, which change only when the Debian base moves to its next
+release. `mori-settings` reads `ID` to decide whether its About page has to say
+which system it is running on, so that file is what makes the desktop report
+Mori rather than leaving a Debian or Cutefish name on screen.
 
 ## License
 
