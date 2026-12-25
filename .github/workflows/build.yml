@@ -281,6 +281,15 @@ jobs:
             bash -euo pipefail /work/packaging/debian/ci/build-packages.sh
           sudo chown -R "$(id -u):$(id -g)" packaging/out
 
+      # Most of these packages are configured with -DBUILD_TESTING=OFF, so a
+      # green artifact means compiled and installed and nothing more. The
+      # classification is read out of the rules files rather than asserted here,
+      # so it cannot go out of date.
+      - name: Say what this build tested
+        env:
+          PROJECTS: ${{ needs.changes.outputs.projects }}
+        run: packaging/debian/ci/test-status.sh $PROJECTS
+
       - name: Upload packages
         uses: actions/upload-artifact@v7
         with:
@@ -354,6 +363,12 @@ jobs:
             bash -euo pipefail /work/packaging/debian/ci/build-webkit.sh
           sudo chown -R "$(id -u):$(id -g)" packaging/out
           rm -f packaging/out/debian/*-dbgsym_*
+
+      # Runs whether or not this job built anything: the point is that neither a
+      # cache replay nor this build is evidence that WebKit's tests ran, and
+      # debian/cutefish-webkit/debian/rules empties its test step outright.
+      - name: Say what this build tested
+        run: packaging/debian/ci/test-status.sh cutefish-webkit
 
       - name: Upload packages
         uses: actions/upload-artifact@v7
