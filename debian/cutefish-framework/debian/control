@@ -1,7 +1,7 @@
 Source: cutefish-framework
 Section: devel
 Priority: optional
-Maintainer: Reion Wong <reionwong@gmail.com>
+Maintainer: Mori OS <devel@morii-os.invalid>
 Build-Depends: cmake,
                debhelper-compat (= 13),
                cutefish-toolkit,
@@ -21,7 +21,7 @@ Build-Depends: cmake,
                pkg-config,
                zlib1g-dev
 Standards-Version: 4.7.2
-Homepage: https://github.com/cutefishos/cutefish-framework
+Homepage: https://github.com/Morii-OS/mori-framework
 
 Package: cutefish-framework
 Architecture: any
@@ -38,6 +38,6 @@ Depends: cutefish-toolkit,
          ${shlibs:Depends}
 Breaks: libcutefish
 Replaces: libcutefish
-Description: CutefishOS Framework
+Description: Mori OS framework libraries
  Shared libraries for desktop services, file operations and PDF rendering
- in Cutefish applications.
+ in Mori applications.

@@ -1,14 +1,14 @@
 Source: cutefish-wallpapers
 Section: devel
 Priority: optional
-Maintainer: Reion Wong <reionwong@gmail.com>
+Maintainer: Mori OS <devel@morii-os.invalid>
 Build-Depends: cmake,
                debhelper-compat (= 13)
 Standards-Version: 4.7.2
-Homepage: https://github.com/cutefishos/wallpapers
+Homepage: https://github.com/Morii-OS/mori-wallpapers
 
 Package: cutefish-wallpapers
 Architecture: all
 Depends: ${misc:Depends}
-Description: CutefishOS Wallpapers
- A collection of background images for the Cutefish desktop and lock screen.
+Description: Mori OS wallpapers
+ A collection of background images for the Mori desktop and lock screen.

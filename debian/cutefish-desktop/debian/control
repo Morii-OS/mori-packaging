@@ -1,11 +1,11 @@
 Source: cutefish-desktop
 Section: metapackages
 Priority: optional
-Maintainer: Reion Wong <reionwong@gmail.com>
+Maintainer: Mori OS <devel@morii-os.invalid>
 Build-Depends: debhelper-compat (= 13)
 Standards-Version: 4.7.2
 Rules-Requires-Root: no
-Homepage: https://github.com/cutefishos/packaging
+Homepage: https://github.com/Morii-OS/mori-packaging
 
 Package: cutefish-desktop
 Architecture: all
@@ -39,8 +39,8 @@ Recommends: cutefish-computer-use,
             fonts-noto-color-emoji,
             fonts-noto-core,
             fonts-noto-mono
-Description: Cutefish desktop environment
- This metapackage installs the complete Cutefish desktop: the compositor and
+Description: Mori OS desktop environment
+ This metapackage installs the complete Mori desktop: the compositor and
  shell, the display manager, the system components and the applications.
  It also makes Firefox show its menus in the global menu bar by default.
 
@@ -48,8 +48,8 @@ Package: cutefish-release
 Section: admin
 Architecture: all
 Depends: base-files, ${misc:Depends}
-Description: Cutefish release information
- This package names the system Cutefish in /usr/lib/os-release, which
+Description: Mori OS release information
+ This package names the system Mori OS in /usr/lib/os-release, which
  /etc/os-release points to, in place of the Debian file, which it moves
  aside. The system stays compatible with Debian: it keeps Debian's
  codename and declares itself Debian-like.

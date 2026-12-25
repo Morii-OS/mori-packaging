@@ -1,7 +1,7 @@
 Source: cutefish-terminal
 Section: devel
 Priority: optional
-Maintainer: Reion Wong <reionwong@gmail.com>
+Maintainer: Mori OS <devel@morii-os.invalid>
 Build-Depends: cmake,
                debhelper-compat (= 13),
                cutefish-toolkit,
@@ -10,7 +10,7 @@ Build-Depends: cmake,
                libxkbcommon-dev,
                pkg-config
 Standards-Version: 4.7.2
-Homepage: https://github.com/cutefishos/terminal
+Homepage: https://github.com/Morii-OS/mori-terminal
 
 Package: cutefish-terminal
 Architecture: any
@@ -18,5 +18,5 @@ Depends: cutefish-toolkit,
          ${misc:Depends},
          ${shlibs:Depends}
 Provides: x-terminal-emulator
-Description: CutefishOS Terminal
+Description: Mori OS terminal
  Run interactive shells and command-line programs in a terminal window.
