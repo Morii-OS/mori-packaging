@@ -24,6 +24,9 @@
 #                                              # built against it, directly or not
 #   debian/build.sh --list --dependents settings
 #                                              # print what would be built
+#   debian/build.sh --map                      # print which checkout each
+#                                              # project resolves to, and check
+#                                              # that it is usable; build nothing
 set -Eeuo pipefail
 
 PACKAGING="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -36,6 +39,7 @@ BUILD=
 SKIP=()
 DEPENDENTS=false
 LIST=false
+MAP=false
 while [[ "${1:-}" == --* ]]; do
   case "$1" in
     --install) INSTALL=true ;;
@@ -44,6 +48,7 @@ while [[ "${1:-}" == --* ]]; do
     --skip) SKIP+=("${2:?--skip needs a project}"); shift ;;
     --dependents) DEPENDENTS=true ;;
     --list) LIST=true ;;
+    --map) MAP=true ;;
     *) echo "Error: unknown option $1" >&2; exit 1 ;;
   esac
   shift
@@ -66,6 +71,46 @@ while read -r project version; do
   ALL+=("$project")
   VERSIONS[$project]="$version"
 done < "$PACKAGING/versions"
+
+# Mori renamed several repositories when they moved from cutefishos to
+# Morii-OS, so a project is not always spelled the same way in "versions" and
+# on disk. "project-map" beside this repository holds that pairing. A project
+# with no line in it, or no map file at all, is looked up under its own name,
+# which is how an unrenamed upstream workspace appears. Only the location is
+# remapped: project names, control files and package names are untouched, so
+# anything reading them upstream keeps working.
+declare -A LOCAL=()
+if [[ -f "$PACKAGING/project-map" ]]; then
+  while read -r project dir _; do
+    [[ -z "$project" || "$project" == \#* ]] && continue
+    if [[ -z "${VERSIONS[$project]:-}" ]]; then
+      echo "Warning: project-map lists $project, which is not in versions" >&2
+      continue
+    fi
+    LOCAL[$project]="$dir"
+  done < "$PACKAGING/project-map"
+fi
+
+if [[ "$MAP" == true ]]; then
+  status=0
+  for project in "${ALL[@]}"; do
+    dir="${LOCAL[$project]:-$project}"
+    if [[ -f "$PACKAGING/debian/$project/upstream" ]]; then
+      printf 'tarball  %-28s built from pinned release tarballs, no checkout\n' "$project"
+    elif [[ "$(cat "$PACKAGING/debian/$project/debian/source/format" 2>/dev/null)" == "3.0 (native)" ]]; then
+      printf 'native   %-28s built from packaging alone, no checkout\n' "$project"
+    elif [[ ! -d "$SOURCES/$dir" ]]; then
+      printf 'MISSING  %-28s -> %s\n' "$project" "$dir"
+      status=1
+    elif ! git -C "$SOURCES/$dir" rev-parse --verify --quiet HEAD >/dev/null; then
+      printf 'NOCOMMIT %-28s -> %s is not a git checkout with a commit\n' "$project" "$dir"
+      status=1
+    else
+      printf 'ok       %-28s -> %-24s @ %s\n' "$project" "$dir" "$(git -C "$SOURCES/$dir" rev-parse --short HEAD)"
+    fi
+  done
+  exit "$status"
+fi
 
 for name in "$@" "${SKIP[@]}"; do
   [[ -n "${VERSIONS[$name]:-}" ]] || { echo "Error: $name is not in versions" >&2; exit 1; }
@@ -201,7 +246,7 @@ install_built() {
 }
 
 for project in "${PROJECTS[@]}"; do
-  src="$SOURCES/$project"
+  src="$SOURCES/${LOCAL[$project]:-$project}"
   packaging="$PACKAGING/debian/$project/debian"
   changelog="$packaging/changelog"
 
@@ -215,7 +260,9 @@ for project in "${PROJECTS[@]}"; do
   fi
 
   if [[ "$native" == false && "$released" == false ]] && ! git -C "$src" rev-parse --verify --quiet HEAD >/dev/null; then
-    echo "Error: $src is not a Git checkout with a commit" >&2
+    echo "Error: $project resolves to $src, which is not a git checkout with a commit" >&2
+    echo "       project-map gives it the directory \"${LOCAL[$project]:-$project}\"; run debian/build.sh --map to see every resolution" >&2
+    echo "       if the checkout is missing on purpose, see debian/$project/MISSING.md and pass --skip $project" >&2
     exit 1
   fi
 

@@ -1,0 +1,44 @@
+# Upstream project name -> local checkout directory.
+#
+# debian/build.sh resolves each project beside this repository as
+# "$SOURCES/<local>", and Mori renamed several repositories when they moved from
+# cutefishos to Morii-OS. This file is the only place that pairing is written
+# down: build.sh reads it to find a checkout, and
+# ../mori-os/scripts/name-bridge.sh reads it to create compatibility symlinks.
+#
+# The left column is a name from "versions" and must not change, because it is
+# what the packaging tree, the changelogs and the CI all call a project. The
+# right column is a directory name on this machine.
+#
+# A project with no line here is looked up under its own name, so an upstream
+# workspace that has never been renamed needs no file at all.
+#
+# cutefish-desktop is a native metapackage and cutefish-ghostty-vt is built from
+# release tarballs, so neither has a checkout and neither is listed.
+# plymouth-theme is deliberately absent as well: Mori has no such repository, and
+# the reason is in debian/plymouth-theme/MISSING.md. Build the full set with
+# debian/build.sh --skip plymouth-theme.
+
+cutefish-toolkit              mori-toolkit
+cutefish-framework            mori-framework
+qt-plugins                    mori-qt-plugins
+icons                         mori-icon-theme
+wallpapers                    mori-wallpapers
+cutefish-core                 mori-core
+cutefish-dm                   mori-display-manager
+filemanager                   mori-files
+terminal                      mori-terminal
+xdg-desktop-portal-cutefish   mori-xdg-desktop-portal
+settings                      mori-settings
+system-monitor                mori-system-monitor
+disk-utility                  mori-disk-utility
+clock                         mori-clock
+text-editor                   mori-text-editor
+video-player                  mori-video-player
+calendar                      mori-calendar
+calculator                    mori-calculator
+preview                       mori-preview
+cutefish-compositor           mori-compositor
+cutefish-computer-use         mori-computer-use
+cutefish-installer            mori-installer
+cutefish-webkit               mori-webkit
