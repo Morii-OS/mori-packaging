@@ -39,9 +39,53 @@ jobs:
         id: stamp
         run: echo "stamp=$(date -u +%Y%m%d-%H%M)" >> "$GITHUB_OUTPUT"
 
+  # Whether a Mori image can be assembled at all. live-build needs an APT archive
+  # carrying Mori's packages, and Mori runs none yet; the repository variable
+  # MORI_APT_LINE is where the owner says it exists. It was previously hard-coded
+  # to another project's archive, so an image named for Mori was installed from
+  # packages Mori neither built nor signed.
+  archive:
+    name: Mori archive
+    runs-on: ubuntu-24.04
+    outputs:
+      buildable: ${{ steps.check.outputs.buildable }}
+      line: ${{ steps.check.outputs.line }}
+      key: ${{ steps.check.outputs.key }}
+
+    steps:
+      - name: Check
+        id: check
+        env:
+          ARCHIVE_LINE: ${{ vars.MORI_APT_LINE }}
+          ARCHIVE_KEY: ${{ vars.MORI_APT_KEY }}
+        run: |
+          if [[ -z "$ARCHIVE_LINE" ]]; then
+            echo "buildable=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "## No Mori APT archive is configured"
+              echo
+              echo "Set the repository variable \`MORI_APT_LINE\` to the \`deb\` line of an"
+              echo "archive Mori builds and signs. Until then **no Mori ISO exists**: the build"
+              echo "job below is skipped rather than run against another project's repository,"
+              echo "and a skipped job is not a built image."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          case "$ARCHIVE_LINE" in
+            *cutefish*)
+              echo "MORI_APT_LINE names an archive Mori does not operate." >&2
+              exit 1
+              ;;
+          esac
+          echo "buildable=true" >> "$GITHUB_OUTPUT"
+          echo "line=$ARCHIVE_LINE" >> "$GITHUB_OUTPUT"
+          echo "key=$ARCHIVE_KEY" >> "$GITHUB_OUTPUT"
+          echo "Building the image from: $ARCHIVE_LINE" >> "$GITHUB_STEP_SUMMARY"
+
   build:
     name: Debian 13 ${{ matrix.arch }}
-    needs: stamp
+    needs: [stamp, archive]
+    if: needs.archive.outputs.buildable == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     strategy:
@@ -71,14 +115,19 @@ jobs:
           STAMP: ${{ needs.stamp.outputs.stamp }}
         run: |
           version="$(awk '$1 == "cutefish-desktop" { print $2 }' versions)"
-          echo "NAME=cutefish-$version-nightly-$STAMP-${{ matrix.arch }}" >> "$GITHUB_ENV"
+          echo "NAME=mori-$version-nightly-$STAMP-${{ matrix.arch }}" >> "$GITHUB_ENV"
 
       - name: Build ISO
+        env:
+          MORI_APT_LINE: ${{ needs.archive.outputs.line }}
+          MORI_APT_KEY: ${{ needs.archive.outputs.key }}
         run: |
           docker run --rm --privileged \
             -v "$PWD:/work" \
             -w /work/iso \
             -e NAME \
+            -e MORI_APT_LINE \
+            -e MORI_APT_KEY \
             debian:trixie \
             bash -euxo pipefail /work/iso/ci-build.sh
           sudo chown -R "$(id -u):$(id -g)" iso
@@ -165,8 +214,8 @@ jobs:
   # The front page lists the newest ISO of every architecture.
   pages:
     name: Front page
-    needs: build
-    if: ${{ !cancelled() }}
+    needs: [archive, build]
+    if: ${{ !cancelled() && needs.archive.outputs.buildable == 'true' }}
     runs-on: ubuntu-24.04
 
     steps:
