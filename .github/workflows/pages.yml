@@ -16,9 +16,9 @@ on:
 permissions:
   contents: read
 
-# web/ describes download.cutefish.org, which is Cutefish's site and not Mori's,
-# and BUCKET was its bucket. Mori publishes no site, so the bucket stays unset
-# and a run here only checks that the pages build. Revisit web/ before any Mori
+# web/ now describes Mori only, and Mori publishes no site: BUCKET stays unset,
+# and web/publish.sh additionally refuses to run without MORI_DOWNLOAD_BASE, so
+# a run here only checks that the pages build. Revisit web/ before any Mori
 # download page goes live.
 env:
   BUCKET: ""
@@ -38,6 +38,11 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
+          # Where Mori's own ISOs are readable; publish.sh refuses to guess it.
+          MORI_DOWNLOAD_BASE: ${{ vars.MORI_DOWNLOAD_BASE }}
+          MORI_FINGERPRINT: ${{ vars.MORI_FINGERPRINT }}
+          MORI_KEY_URL: ${{ vars.MORI_KEY_URL }}
+          MORI_APT_LINE: ${{ vars.MORI_APT_LINE }}
           PUBLISH: ${{ inputs.publish }}
         run: |
           if [[ "$PUBLISH" != true ]]; then
