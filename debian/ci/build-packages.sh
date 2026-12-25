@@ -31,7 +31,7 @@ if [[ -n "$REUSE" ]]; then
     echo "The run wants packages from an earlier publish, but no Mori archive is configured." >&2
     exit 1
   fi
-  curl -fsSL -o /usr/share/keyrings/mori-archive.asc "$PUBLISHED/cutefish.asc"
+  curl -fsSL -o /usr/share/keyrings/mori-archive.asc "$PUBLISHED/mori.asc"
   echo "deb [signed-by=/usr/share/keyrings/mori-archive.asc] $PUBLISHED $SUITE main" \
     > /etc/apt/sources.list.d/mori.list
   apt-get update
