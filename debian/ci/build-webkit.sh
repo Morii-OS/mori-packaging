@@ -2,8 +2,8 @@
 # The container half of the WebKit job in .github/workflows/build.yml, run as
 # root inside debian:trixie with the workspace at /work and this repository at
 # /work/packaging. WebKit is its own job because it takes hours, and its build
-# dependencies are installed by the container rather than by the runner. The same
-# reason as debian/ci/build-packages.sh, and BUILD, SUITE and PUBLISHED.
+# dependencies are installed by the container rather than by the runner. The
+# same reason as debian/ci/build-packages.sh. Needs BUILD.
 set -Eeuo pipefail
 
 apt-get update
