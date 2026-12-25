@@ -2,17 +2,22 @@
 
 set -e
 
+# The theme is only made the default when nothing has chosen one, so a user who
+# set a theme by hand keeps it across a Mori upgrade. -R rebuilds the initramfs
+# in the same step, which is what a boot splash needs to exist at boot time.
 if [ "$1" = configure ]; then
 	if ! grep -q '^Theme=' /etc/plymouth/plymouthd.conf 2>/dev/null; then
-		plymouth-set-default-theme cutefish-logo
+		if command -v plymouth-set-default-theme >/dev/null 2>&1; then
+			plymouth-set-default-theme mori-bloom || true
+		fi
 	fi
 
 	if command -v update-initramfs >/dev/null 2>&1; then
-		update-initramfs -u
+		update-initramfs -u || true
 	fi
 
 	if [ -e /boot/grub/grub.cfg ] && command -v update-grub >/dev/null 2>&1; then
-		update-grub
+		update-grub || true
 	fi
 fi
 

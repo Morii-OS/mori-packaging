@@ -2,8 +2,10 @@
 
 set -e
 
-if [ "$1" = remove ] && [ "$(plymouth-set-default-theme 2>/dev/null)" = cutefish-logo ]; then
-	plymouth-set-default-theme --reset
+# Only give the theme back if it is still the one this package chose.
+if [ "$1" = remove ] && command -v plymouth-set-default-theme >/dev/null 2>&1 \
+   && [ "$(plymouth-set-default-theme 2>/dev/null)" = mori-bloom ]; then
+	plymouth-set-default-theme --reset || true
 fi
 
 #DEBHELPER#

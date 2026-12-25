@@ -1,4 +1,3 @@
-cutefish-logo /usr/share/plymouth/themes/
-cutefish-text /usr/share/plymouth/themes/
-grub/cutefish /usr/share/grub/themes/
-debian/cutefish-plymouth-theme.cfg /etc/default/grub.d/
+plymouth/mori-bloom /usr/share/plymouth/themes/
+grub/themes/mori /usr/share/grub/themes/
+debian/50-mori-boot-theme.cfg /etc/default/grub.d/
