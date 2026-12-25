@@ -1,7 +1,7 @@
 Source: cutefish-settings
 Section: devel
 Priority: optional
-Maintainer: Reion Wong <reionwong@gmail.com>
+Maintainer: Mori OS <devel@morii-os.invalid>
 Build-Depends: cmake,
                debhelper-compat (= 13),
                cutefish-toolkit,
@@ -17,7 +17,7 @@ Build-Depends: cmake,
                libxkbcommon-dev,
                pkg-config
 Standards-Version: 4.7.2
-Homepage: https://github.com/cutefishos/settings
+Homepage: https://github.com/Morii-OS/mori-settings
 
 Package: cutefish-settings
 Architecture: any
@@ -27,6 +27,6 @@ Depends: power-profiles-daemon,
          cutefish-wallpapers,
          ${misc:Depends},
          ${shlibs:Depends}
-Description: system settings for the Cutefish desktop
+Description: system settings for the Mori desktop
  Configure displays, sound, network connections, appearance and other
  desktop preferences.
