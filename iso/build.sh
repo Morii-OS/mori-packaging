@@ -1,4 +1,18 @@
 #!/usr/bin/env bash
+# Builds a Mori OS live image with live-build.
+#
+# MORI_APT_LINE is required and must name a package archive Mori operates, e.g.
+#
+#   MORI_APT_LINE="deb [signed-by=/usr/share/keyrings/mori.asc] https://dl.mori-os.org/debian trixie main"
+#   MORI_APT_KEY=https://dl.mori-os.org/mori.asc  ./build.sh
+#
+# There is no default. Mori runs no archive yet, so an unattended build is not
+# possible, and the line that used to make one work pointed at
+# https://download.cutefish.org/debian — another project's repository, from which
+# a Mori image would have installed packages Mori neither built nor signed. That
+# is why this script stops rather than supplies a fallback: an image assembled
+# that way is an upstream image wearing a Mori file name, and must not be
+# described as one.
 set -euo pipefail
 
 if [[ $EUID -ne 0 ]]; then
@@ -7,6 +21,40 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 cd "$(dirname "$0")"
+
+: "${MORI_APT_LINE:?MORI_APT_LINE is not set. Name the APT archive Mori operates; \
+there is no Mori archive published yet, so a build without one is not possible.}"
+
+# Spelled out rather than filtered by pattern, because the mistake this guards
+# against is someone restoring the old line to get a green build.
+case "$MORI_APT_LINE" in
+    *cutefish*|*download.cutefish.org*)
+        echo "MORI_APT_LINE names an archive Mori does not operate:" >&2
+        echo "  $MORI_APT_LINE" >&2
+        echo "A Mori image must install from a repository Mori builds and signs." >&2
+        exit 1
+        ;;
+esac
+
+ARCHIVES="config/archives"
+mkdir -p "$ARCHIVES"
+trap 'rm -f "$ARCHIVES/mori.list.chroot" "$ARCHIVES/mori.key.chroot"' EXIT
+
+# Substituted in bash rather than sed: an apt line carries | and [ ] freely, and
+# a delimiter-escaped sed is a way to write the wrong line silently.
+while IFS= read -r line; do
+    printf '%s\n' "${line//@APT_LINE@/$MORI_APT_LINE}"
+done < "$ARCHIVES/mori.list.chroot.in" > "$ARCHIVES/mori.list.chroot"
+echo "==> [archives] using: $MORI_APT_LINE"
+
+if [[ -n "${MORI_APT_KEY:-}" ]]; then
+    if [[ -f "$MORI_APT_KEY" ]]; then
+        cp "$MORI_APT_KEY" "$ARCHIVES/mori.key.chroot"
+    else
+        curl -fsSL "$MORI_APT_KEY" -o "$ARCHIVES/mori.key.chroot"
+    fi
+    echo "==> [archives] key from: $MORI_APT_KEY"
+fi
 
 ARCH="$(dpkg --print-architecture)"
 # A BIOS-bootable hybrid image exists only for amd64; arm64 boots UEFI alone.
@@ -31,7 +79,7 @@ lb config \
     --archive-areas "main contrib non-free-firmware" \
     --apt-recommends false \
     --debootstrap-options "--include=ca-certificates" \
-    --bootappend-live "boot=live components quiet loglevel=3 splash plymouth.force-scale=1 username=cutefish hostname=cutefish nouveau.atomic=1"
+    --bootappend-live "boot=live components quiet loglevel=3 splash plymouth.force-scale=1 username=mori hostname=mori nouveau.atomic=1"
 
 lb build
 
@@ -40,7 +88,7 @@ if [[ ! -f "$ISO" ]]; then
     exit 1
 fi
 
-NAME="${1:-cutefish-debian-13-$ARCH}"
+NAME="${1:-mori-debian-13-$ARCH}"
 mv "$ISO" "$NAME.iso"
 if [[ -f "live-image-$ARCH.packages" ]]; then
     mv "live-image-$ARCH.packages" "$NAME.packages"

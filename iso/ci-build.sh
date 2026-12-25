@@ -13,6 +13,7 @@ apt-get update
 apt-get install -y --no-install-recommends \
   apt-utils \
   ca-certificates \
+  curl \
   live-build
 
 ./build.sh "$NAME"
