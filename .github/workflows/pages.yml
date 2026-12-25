@@ -7,9 +7,21 @@ on:
       - web/**
       - .github/workflows/pages.yml
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Write the pages to the download bucket, which no automatic run does
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+
+# web/ describes download.cutefish.org, which is Cutefish's site and not Mori's,
+# and BUCKET was its bucket. Mori publishes no site, so the bucket stays unset
+# and a run here only checks that the pages build. Revisit web/ before any Mori
+# download page goes live.
+env:
+  BUCKET: ""
 
 jobs:
   publish:
@@ -26,8 +38,16 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
-          BUCKET: cutefish-deb
+          PUBLISH: ${{ inputs.publish }}
         run: |
+          if [[ "$PUBLISH" != true ]]; then
+            echo "Not a publish run; the pages are not written."
+            exit 0
+          fi
+          if [[ -z "$BUCKET" ]]; then
+            echo "BUCKET is not set; this workflow has nowhere to publish to." >&2
+            exit 1
+          fi
           if [[ -z "$R2_ACCOUNT_ID" ]]; then
             echo "R2 is not configured; skipping."
             exit 0

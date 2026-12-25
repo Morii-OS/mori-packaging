@@ -16,6 +16,10 @@ on:
         description: Rebuild every package, changed or not
         type: boolean
         default: false
+      publish:
+        description: Publish to the archive bucket, which no automatic run does
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,8 +30,21 @@ concurrency:
 
 env:
   SUITE: trixie-nightly
-  BUCKET: cutefish-deb
-  PUBLISHED: https://download.cutefish.org/debian
+  # Mori has no package archive yet. Both of these were inherited from the
+  # upstream workflow, and both have to stay empty until Mori runs its own:
+  #
+  #   PUBLISHED is the archive this workflow compares against to decide what
+  #   changed and the one it takes unchanged packages from. Pointing it at
+  #   upstream would silently mix cutefishos-built .debs into a Mori index and
+  #   hide Mori commits behind upstream change detection, so it is empty and
+  #   every project is rebuilt from Mori sources on each run.
+  #
+  #   BUCKET is the object-storage bucket Publish syncs to with --delete. The
+  #   upstream value is the name of Cutefish's own bucket: copying an R2
+  #   credential into this organisation without changing it would have deleted
+  #   and replaced a public distribution belonging to someone else.
+  PUBLISHED: ""
+  BUCKET: ""
 
 jobs:
   changes:
@@ -48,31 +65,65 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Check the workflow quoting
+        run: |
+          # A run block that hands a container script to bash -c '...' ends at the
+          # first apostrophe inside it, including one in a comment, and what is left
+          # of the script then runs on the runner instead of in the container. The
+          # container scripts are files in this repository, so an inlined one is a
+          # bug that looks like a missing package, not a style choice.
+          if hits="$(grep -rn -e "[b]ash -e[a-z]*o pipefail -c '" .github/workflows)"; then
+            printf '%s\n' "$hits"
+            echo "Move the script into debian/ci/ or iso/ and run it by path." >&2
+            exit 1
+          fi
+
       - name: Compare with the published build
         id: compare
         env:
           EVERYTHING: ${{ inputs.everything }}
         run: |
           echo "packaging $GITHUB_SHA" > commits
+          gaps=()
           while read -r project _; do
             [[ -z "$project" || "$project" == \#* ]] && continue
             grep -qs native "debian/$project/debian/source/format" && continue
             # Built from a pinned release, which the packaging commit names.
             [[ -f "debian/$project/upstream" ]] && continue
-            echo "$project $(git ls-remote "https://github.com/cutefishos/$project.git" HEAD | cut -f 1)" >> commits
+            # Mori renamed several repositories, so which repository a project is
+            # built from comes from project-map. A project without a Mori
+            # repository is reported and skipped; it is never quietly fetched
+            # from cutefishos in its place, because that would publish upstream
+            # code under a Mori version number.
+            if ! msg="$(debian/project-source.sh "$project" 2>&1)"; then
+              echo "skip $project: $msg"
+              [[ -f "debian/$project/MISSING.md" ]] && gaps+=("$project")
+              continue
+            fi
+            url="$(printf '%s' "$msg" | cut -f1)"
+            echo "$project $(git ls-remote "$url" HEAD | cut -f 1)" >> commits
           done < versions
           cat commits
 
-          curl -fsSL "$PUBLISHED/dists/$SUITE/commits" > published-commits || : > published-commits
-          curl -fsSL "$PUBLISHED/dists/$SUITE/main/source/Sources.xz" | xz -d > published-sources || : > published-sources
+          # With no Mori archive to compare against, nothing is "unchanged" and
+          # every project is built from Mori sources.
+          if [[ -n "$PUBLISHED" ]]; then
+            curl -fsSL "$PUBLISHED/dists/$SUITE/commits" > published-commits || : > published-commits
+            curl -fsSL "$PUBLISHED/dists/$SUITE/main/source/Sources.xz" | xz -d > published-sources || : > published-sources
+          else
+            : > published-commits
+            : > published-sources
+            echo "No Mori archive is configured; building every project from Morii-OS sources."
+          fi
           published="$(awk '$1 == "packaging" { print $2 }' published-commits)"
 
           # Everything is built when there is no publish to compare with, or
-          # when what every package is built with changed.
+          # when what every package is built with changed. debian/ci holds the
+          # container scripts the packages are built in, so it counts as that.
           everything=false
           if [[ "$EVERYTHING" == true || -z "$published" || ! -s published-sources ]] \
              || ! git cat-file -e "$published^{commit}" 2>/dev/null \
-             || ! git diff --quiet "$published" HEAD -- versions debian/build.sh; then
+             || ! git diff --quiet "$published" HEAD -- versions debian/build.sh debian/ci; then
             everything=true
           fi
 
@@ -118,9 +169,12 @@ jobs:
             fi
           done
 
+          # What is neither built here nor buildable at all is missing from the
+          # publish, not reused from it; a documented gap has no package to take.
           reuse=()
           while read -r project _; do
             [[ -z "$project" || "$project" == \#* ]] && continue
+            [[ " ${gaps[*]} " == *" $project "* ]] && continue
             [[ " $projects " == *" $project "* ]] || reuse+=("$project")
           done < versions
 
@@ -178,26 +232,36 @@ jobs:
         run: |
           echo "$COMMITS" | while read -r project commit; do
             [[ " $PROJECTS " == *" $project "* ]] || continue
-            git init --quiet "$project"
-            git -C "$project" fetch --quiet --depth 1 "https://github.com/cutefishos/$project.git" "$commit"
-            git -C "$project" checkout --quiet --detach FETCH_HEAD
+            # Checked out under the Mori directory name, which is what
+            # debian/build.sh resolves through project-map. The two must agree or
+            # the build cannot find its own sources.
+            if ! msg="$(packaging/debian/project-source.sh "$project" 2>&1)"; then
+              echo "cannot resolve $project: $msg" >&2
+              exit 1
+            fi
+            dir="$(printf '%s' "$msg" | cut -f2)"
+            url="$(printf '%s' "$msg" | cut -f1)"
+            git init --quiet "$dir"
+            git -C "$dir" fetch --quiet --depth 1 "$url" "$commit"
+            git -C "$dir" checkout --quiet --detach FETCH_HEAD
           done
 
-      # Skia's GN binary is built for the runner's architecture.
+      # Skia's GN binary is built for the runner's architecture. The directory is
+      # the Mori checkout name that project-map resolves cutefish-toolkit to.
       - name: Cache Skia
         if: contains(format(' {0} ', needs.changes.outputs.projects), ' cutefish-toolkit ')
         uses: actions/cache@v6
         with:
-          path: cutefish-toolkit/third_party/skia
-          key: skia-${{ matrix.arch }}-${{ hashFiles('cutefish-toolkit/scripts/fetch-skia.sh') }}
+          path: mori-toolkit/third_party/skia
+          key: skia-${{ matrix.arch }}-${{ hashFiles('mori-toolkit/scripts/fetch-skia.sh') }}
 
       - name: Fetch Skia
         if: contains(format(' {0} ', needs.changes.outputs.projects), ' cutefish-toolkit ')
-        run: cutefish-toolkit/scripts/fetch-skia.sh
+        run: mori-toolkit/scripts/fetch-skia.sh
 
       - name: Fetch PDFium
         if: contains(format(' {0} ', needs.changes.outputs.projects), ' cutefish-framework ')
-        run: cutefish-framework/scripts/fetch-pdfium.sh
+        run: mori-framework/scripts/fetch-pdfium.sh
 
       - name: Build
         env:
@@ -214,33 +278,7 @@ jobs:
             -e SUITE \
             -e PUBLISHED \
             debian:trixie \
-            bash -euo pipefail -c '
-              apt-get update
-              apt-get install -y --no-install-recommends \
-                build-essential \
-                ca-certificates \
-                curl \
-                devscripts \
-                equivs \
-                git \
-                minisign \
-                xz-utils
-
-              # cutefish-ghostty-vt builds with a pinned Zig, which Debian does not package.
-              export PATH="$(packaging/debian/cutefish-ghostty-vt/fetch-zig.sh /opt):$PATH"
-
-              # Build dependencies that are not built here come from the
-              # last publish.
-              if [[ -n "$REUSE" ]]; then
-                curl -fsSL -o /usr/share/keyrings/cutefish.asc "$PUBLISHED/cutefish.asc"
-                echo "deb [signed-by=/usr/share/keyrings/cutefish.asc] $PUBLISHED $SUITE main" \
-                  > /etc/apt/sources.list.d/cutefish.list
-                apt-get update
-              fi
-
-              git config --global --add safe.directory "*"
-              packaging/debian/build.sh --install --snapshot --build "$BUILD" $PROJECTS
-            '
+            bash -euo pipefail /work/packaging/debian/ci/build-packages.sh
           sudo chown -R "$(id -u):$(id -g)" packaging/out
 
       - name: Upload packages
@@ -299,9 +337,9 @@ jobs:
         env:
           COMMIT: ${{ steps.commit.outputs.commit }}
         run: |
-          git init --quiet cutefish-webkit
-          git -C cutefish-webkit fetch --quiet --depth 1 https://github.com/cutefishos/cutefish-webkit.git "$COMMIT"
-          git -C cutefish-webkit checkout --quiet --detach FETCH_HEAD
+          git init --quiet mori-webkit
+          git -C mori-webkit fetch --quiet --depth 1 "$(packaging/debian/project-source.sh cutefish-webkit | cut -f1)" "$COMMIT"
+          git -C mori-webkit checkout --quiet --detach FETCH_HEAD
 
       - name: Build
         if: steps.cache.outputs.cache-hit != 'true'
@@ -313,19 +351,7 @@ jobs:
             -w /work \
             -e BUILD \
             debian:trixie \
-            bash -euo pipefail -c '
-              apt-get update
-              apt-get install -y --no-install-recommends \
-                build-essential \
-                ca-certificates \
-                devscripts \
-                equivs \
-                git \
-                xz-utils
-
-              git config --global --add safe.directory "*"
-              packaging/debian/build.sh --install --snapshot --build "$BUILD" cutefish-webkit
-            '
+            bash -euo pipefail /work/packaging/debian/ci/build-webkit.sh
           sudo chown -R "$(id -u):$(id -g)" packaging/out
           rm -f packaging/out/debian/*-dbgsym_*
 
@@ -387,6 +413,10 @@ jobs:
           REUSE: ${{ needs.changes.outputs.reuse }}
           COMPARED: ${{ needs.changes.outputs.published }}
         run: |
+          if [[ -z "$PUBLISHED" ]]; then
+            echo "Nothing is configured to reuse packages from." >&2
+            exit 1
+          fi
           # A run re-run after a later publish would mix its packages with
           # ones built against newer dependencies.
           current="$(curl -fsSL "$PUBLISHED/dists/$SUITE/commits" | awk '$1 == "packaging" { print $2 }')"
@@ -421,21 +451,7 @@ jobs:
             -e SIGNING_KEY \
             -e INPUTS="${inputs[*]}" \
             debian:trixie \
-            bash -euo pipefail -c '
-              apt-get update
-              apt-get install -y --no-install-recommends \
-                apt-utils \
-                devscripts \
-                gnupg \
-                xz-utils
-
-              if [[ -n "$SIGNING_KEY" ]]; then
-                gpg --batch --import <<< "$SIGNING_KEY"
-                packaging/debian/publish.sh --sign $INPUTS
-              else
-                packaging/debian/publish.sh $INPUTS
-              fi
-            '
+            bash -euo pipefail /work/packaging/debian/ci/index-repository.sh
 
       - name: Checksums
         env:
@@ -485,6 +501,11 @@ jobs:
             runner: ubuntu-24.04-arm
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          path: packaging
+
       - name: Download repository
         uses: actions/download-artifact@v8
         with:
@@ -499,21 +520,20 @@ jobs:
           fi
           docker run --rm \
             -v "$PWD/repo:/repo:ro" \
+            -v "$PWD/packaging:/packaging:ro" \
             -e SUITE \
             -e SIGNED="$signed" \
             -e DEBIAN_FRONTEND=noninteractive \
             debian:trixie \
-            bash -euo pipefail -c '
-              echo "deb [$SIGNED] file:/repo $SUITE main" > /etc/apt/sources.list.d/cutefish.list
-              apt-get update
-              apt-get install -y cutefish-desktop cutefish-webkit
-              dpkg -l | grep cutefish
-            '
+            bash -euo pipefail /packaging/debian/ci/install-check.sh
 
   publish:
     name: Publish
     needs: install
-    if: ${{ !cancelled() && needs.install.result == 'success' }}
+    # No run that nobody asked for touches the archive: not a push, not the
+    # nightly schedule, not even one where every secret is configured. Packages
+    # and ISOs are published by a dispatch with the publish box ticked.
+    if: ${{ !cancelled() && needs.install.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.publish }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -538,8 +558,16 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
         run: |
-          if [[ -z "$R2_ACCOUNT_ID" || ! -f repo/dists/$SUITE/InRelease ]]; then
-            echo "R2 or the signing key is not configured; skipping."
+          if [[ -z "$BUCKET" ]]; then
+            echo "BUCKET is not set; this workflow has nowhere to publish to." >&2
+            exit 1
+          fi
+          if [[ ! -f repo/dists/$SUITE/InRelease ]]; then
+            echo "The repository is not signed; refusing to publish it unsigned." >&2
+            exit 1
+          fi
+          if [[ -z "$R2_ACCOUNT_ID" ]]; then
+            echo "R2 is not configured; skipping."
             exit 0
           fi
           s3() { aws s3 --endpoint-url "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com" "$@"; }
