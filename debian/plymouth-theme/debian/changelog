@@ -1,3 +1,18 @@
+mori-plymouth-theme (1.0-1) UNRELEASED; urgency=medium
+
+  * Mori's own boot artwork, from the new mori-boot-theme repository. The
+    package is renamed cutefish-plymouth-theme -> mori-plymouth-theme and
+    Provides the old name, so an installed system that still names it resolves
+    here instead of losing its boot splash.
+  * The theme is mori-bloom: the four-petal Mori Bloom on the dark field, with
+    the passphrase dialog below it. Nothing here is taken from
+    cutefishos/plymouth-theme, which carries no licence text.
+  * The GRUB theme moves to /usr/share/grub/themes/mori and the grub.d drop-in
+    to 50mori-boot-theme, so a machine that had the Cutefish files keeps them
+    rather than inheriting a theme this package no longer ships.
+
+ -- Mori OS <devel@morii-os.invalid>  Fri, 25 Dec 2026 16:30:00 +0000
+
 cutefish-plymouth-theme (1.0-1) UNRELEASED; urgency=medium
 
   * Move the packaging to https://github.com/cutefishos/packaging.
