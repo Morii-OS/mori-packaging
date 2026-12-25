@@ -7,9 +7,20 @@ on:
     paths:
       - iso/**
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the ISO to the download bucket, which no automatic run does
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+
+# Mori has no download bucket yet. The value here was Cutefish's own, kept as an
+# empty name: with a bucket unset nothing can be uploaded to it, and a copied R2
+# credential cannot write to, or prune, someone else's nightly downloads.
+env:
+  BUCKET: ""
 
 concurrency:
   group: iso
@@ -114,9 +125,20 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
-          BUCKET: cutefish-deb
           KEEP: 1
+          PUBLISH: ${{ inputs.publish }}
         run: |
+          # Only a dispatch with the publish box ticked uploads, and only to a
+          # bucket Mori owns. Until then the ISO lives as a workflow artifact,
+          # which expires on its own and prunes nothing.
+          if [[ "$PUBLISH" != true ]]; then
+            echo "Not a publish run; the ISO stays an artifact."
+            exit 0
+          fi
+          if [[ -z "$BUCKET" ]]; then
+            echo "BUCKET is not set; this workflow has nowhere to publish to." >&2
+            exit 1
+          fi
           if [[ -z "$R2_ACCOUNT_ID" ]]; then
             echo "R2 is not configured; skipping."
             exit 0
@@ -165,8 +187,19 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
-          BUCKET: cutefish-deb
+          PUBLISH: ${{ inputs.publish }}
         run: |
+          # web/publish.sh writes the front page of a download site, and the
+          # pages it names are upstream's. Nothing is written without a dispatch
+          # that asked for it and a bucket Mori owns.
+          if [[ "$PUBLISH" != true ]]; then
+            echo "Not a publish run; the pages are not written."
+            exit 0
+          fi
+          if [[ -z "$BUCKET" ]]; then
+            echo "BUCKET is not set; this workflow has nowhere to publish to." >&2
+            exit 1
+          fi
           if [[ -z "$R2_ACCOUNT_ID" ]]; then
             echo "R2 is not configured; skipping."
             exit 0
