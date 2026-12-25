@@ -20,6 +20,21 @@ cutefish-core/
 packaging/
 ```
 
+Under Morii-OS the checkouts are named `mori-*` instead, which is not the name
+in `versions`. `project-map` at the top of this repository pairs the two, and
+`build.sh` reads it, so no symlink or copy step is needed:
+
+```shell
+debian/build.sh --map      # every project, the checkout it resolves to, its commit
+```
+
+A project with no line in `project-map` is looked up under its own name, so an
+unrenamed upstream workspace works without the file. A project whose
+`debian/<project>/MISSING.md` exists has no Mori sources at all; `build.sh`
+leaves it out of every build and prints why rather than failing, and naming it
+explicitly is an error. `debian/project-source.sh <project>` answers the same
+question for CI: repository URL and directory, or exit 3 for a documented gap.
+
 Install the build tools, then build:
 
 ```shell
@@ -28,12 +43,19 @@ debian/build.sh --install               # every package, in dependency order
 debian/build.sh cutefish-core settings  # just these
 ```
 
-Packages are built in the order of the Build-Depends and Depends in their
-control files. With `--install`, each package's build dependencies are
-installed first and the package itself afterwards, so the next one can build
-against it; without it, those must already be installed.
+On a machine that already runs this desktop, read the transaction first:
+`apt-get -s install <packages> | grep '^Remv'` should print nothing, because a
+development package satisfied by a different runtime library will replace the
+one the running system uses.
 
-Each package is built from its checkout's committed HEAD, as a
+`--install` is the option for a throwaway container: it installs each package
+into the machine's own dpkg database as it goes, which is how the next package
+finds it. Without it, the build dependencies must already be there and nothing
+is installed — so build without it on a machine you use, and inspect what came
+out of `out/debian/` instead.
+
+Packages are built in the order of the Build-Depends and Depends in their
+control files, and each is built from its checkout's committed HEAD, as a
 `3.0 (quilt)` source package with a `.orig.tar.xz` exported by `git archive`.
 A `debian/<project>/vendor` file names untracked trees of the checkout that go
 into that tarball as well, such as the Skia sources cutefish-toolkit's
@@ -57,11 +79,11 @@ with the default GnuPG key.
 
 ## APT repository
 
-CI builds snapshots each night and on each push here, and publishes them. It
-builds only the packages whose commit or packaging changed since the last
-publish, along with every package built against one of them, and takes the
-rest from the last publish as they are; a change to `versions` or
-`debian/build.sh` rebuilds everything:
+Mori publishes no APT repository, and CI cannot: the bucket variables are empty
+and the publish steps refuse to run without them. What CI does on a push or the
+nightly schedule is build from `Morii-OS/*` sources and leave the result as an
+artifact. Publishing takes a `workflow_dispatch` with `publish: true`, and the
+download URL quoted below is Cutefish's, not Mori's:
 
 ```
 sudo curl -fsSLo /etc/apt/keyrings/cutefish.asc https://download.cutefish.org/debian/cutefish.asc
@@ -71,11 +93,18 @@ sudo apt update
 sudo apt install cutefish-desktop
 ```
 
+Once a Mori archive does exist, a run takes unchanged packages from the last
+publish instead of rebuilding them: only what changed, plus everything built
+against it. A change to `versions` or `debian/build.sh` rebuilds the lot.
+`PUBLISHED` is the archive's URL, and a run that asks to reuse packages with no
+archive configured fails rather than falling back to upstream's.
+
 ## ISO
 
-The ISO installs `cutefish-desktop` from download.cutefish.org. CI builds it for
-amd64 and arm64 after each package publish; to build it locally for the
-machine's architecture, as root:
+The ISO installs `cutefish-desktop` from download.cutefish.org, and Mori has
+published no ISO — `iso.yml` builds one as an artifact and only writes it to a
+bucket on a `publish: true` dispatch with `BUCKET` set. To build it locally for
+the machine's architecture, as root:
 
 ```shell
 iso/build.sh

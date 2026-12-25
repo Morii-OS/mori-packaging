@@ -16,8 +16,9 @@
 # cutefish-desktop is a native metapackage and cutefish-ghostty-vt is built from
 # release tarballs, so neither has a checkout and neither is listed.
 # plymouth-theme is deliberately absent as well: Mori has no such repository, and
-# the reason is in debian/plymouth-theme/MISSING.md. Build the full set with
-# debian/build.sh --skip plymouth-theme.
+# the reason is in debian/plymouth-theme/MISSING.md. That file is the signal — its
+# presence leaves the project out of every build with the reason printed, so no
+# --skip is needed for it. Naming it on the command line is an error.
 
 cutefish-toolkit              mori-toolkit
 cutefish-framework            mori-framework
