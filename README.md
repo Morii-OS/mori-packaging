@@ -1,7 +1,19 @@
-# packaging
+# Mori packaging
 
-Distribution packaging for the Cutefish desktop. The project repositories carry
-no packaging of their own; it all lives here.
+Distribution packaging for the Mori desktop: the Debian source layout, the Mori APT
+repository workflow and the Debian 13 live ISO. The project repositories carry no
+packaging of their own; it all lives here.
+
+This repository is Mori's copy of
+[`cutefishos/packaging`](https://github.com/cutefishos/packaging), and the
+`cutefish-*` names inside it — source package names, `debian/` directory names, the
+`versions` keys — are kept deliberately: they are the identifiers other software,
+existing upgrade paths and the upstream archive all refer to. What a person installs
+and boots is Mori — `mori-plymouth-theme`, `ID=mori`, `mori-debian-13-*` artifacts.
+No Mori build installs from or publishes to a host Mori does not run:
+`iso/build.sh` refuses a missing `MORI_APT_LINE` and refuses an upstream signing key,
+and `web/publish.sh` refuses to run without `MORI_DOWNLOAD_BASE`. Upstream URLs that
+appear inside `debian/copyright` files are attribution and stay there.
 
 - `versions` lists each project's upstream version.
 - `debian/<project>/debian/` is the `debian/` directory of that project's
@@ -145,4 +157,12 @@ Mori rather than leaving a Debian or Cutefish name on screen.
 
 ## License
 
-Each package's licence is in its `debian/copyright`.
+Each package's licence is in its `debian/copyright` — 26 of those files, one per
+project, written from the upstream trees rather than summarised, including the
+third-party notices for Skia, PDFium and the OFL test fonts.
+
+What that does not cover is this repository: the build scripts, the ISO
+configuration, the web tooling and the workflow files are Mori's own work and carry
+no licence of their own, because no `LICENSE` file exists here. Choosing one is the
+owner's decision and not a mechanical part of this migration, so the gap is written
+down instead of guessed at.
