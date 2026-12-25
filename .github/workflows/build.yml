@@ -65,6 +65,19 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Check the workflow quoting
+        run: |
+          # A run block that hands a container script to bash -c '...' ends at the
+          # first apostrophe inside it, including one in a comment, and what is left
+          # of the script then runs on the runner instead of in the container. The
+          # container scripts are files in this repository, so an inlined one is a
+          # bug that looks like a missing package, not a style choice.
+          if hits="$(grep -rn -e "[b]ash -e[a-z]*o pipefail -c '" .github/workflows)"; then
+            printf '%s\n' "$hits"
+            echo "Move the script into debian/ci/ or iso/ and run it by path." >&2
+            exit 1
+          fi
+
       - name: Compare with the published build
         id: compare
         env:
@@ -105,11 +118,12 @@ jobs:
           published="$(awk '$1 == "packaging" { print $2 }' published-commits)"
 
           # Everything is built when there is no publish to compare with, or
-          # when what every package is built with changed.
+          # when what every package is built with changed. debian/ci holds the
+          # container scripts the packages are built in, so it counts as that.
           everything=false
           if [[ "$EVERYTHING" == true || -z "$published" || ! -s published-sources ]] \
              || ! git cat-file -e "$published^{commit}" 2>/dev/null \
-             || ! git diff --quiet "$published" HEAD -- versions debian/build.sh; then
+             || ! git diff --quiet "$published" HEAD -- versions debian/build.sh debian/ci; then
             everything=true
           fi
 
@@ -264,39 +278,7 @@ jobs:
             -e SUITE \
             -e PUBLISHED \
             debian:trixie \
-            bash -euo pipefail -c '
-              apt-get update
-              apt-get install -y --no-install-recommends \
-                build-essential \
-                ca-certificates \
-                curl \
-                devscripts \
-                equivs \
-                git \
-                minisign \
-                xz-utils
-
-              # cutefish-ghostty-vt builds with a pinned Zig, which Debian does not package.
-              export PATH="$(packaging/debian/cutefish-ghostty-vt/fetch-zig.sh /opt):$PATH"
-
-              # Build dependencies that are not built here come from the last
-              # Mori publish. Upstream's archive is never used for this: apt
-              # sources pointing at it would build Mori packages against
-              # cutefishos ones and hide which code went in.
-              if [[ -n "$REUSE" ]]; then
-                if [[ -z "$PUBLISHED" ]]; then
-                  echo "The run wants packages from an earlier publish, but no Mori archive is configured." >&2
-                  exit 1
-                fi
-                curl -fsSL -o /usr/share/keyrings/mori-archive.asc "$PUBLISHED/cutefish.asc"
-                echo "deb [signed-by=/usr/share/keyrings/mori-archive.asc] $PUBLISHED $SUITE main" \
-                  > /etc/apt/sources.list.d/mori.list
-                apt-get update
-              fi
-
-              git config --global --add safe.directory "*"
-              packaging/debian/build.sh --install --snapshot --build "$BUILD" $PROJECTS
-            '
+            bash -euo pipefail /work/packaging/debian/ci/build-packages.sh
           sudo chown -R "$(id -u):$(id -g)" packaging/out
 
       - name: Upload packages
@@ -369,19 +351,7 @@ jobs:
             -w /work \
             -e BUILD \
             debian:trixie \
-            bash -euo pipefail -c '
-              apt-get update
-              apt-get install -y --no-install-recommends \
-                build-essential \
-                ca-certificates \
-                devscripts \
-                equivs \
-                git \
-                xz-utils
-
-              git config --global --add safe.directory "*"
-              packaging/debian/build.sh --install --snapshot --build "$BUILD" cutefish-webkit
-            '
+            bash -euo pipefail /work/packaging/debian/ci/build-webkit.sh
           sudo chown -R "$(id -u):$(id -g)" packaging/out
           rm -f packaging/out/debian/*-dbgsym_*
 
@@ -481,21 +451,7 @@ jobs:
             -e SIGNING_KEY \
             -e INPUTS="${inputs[*]}" \
             debian:trixie \
-            bash -euo pipefail -c '
-              apt-get update
-              apt-get install -y --no-install-recommends \
-                apt-utils \
-                devscripts \
-                gnupg \
-                xz-utils
-
-              if [[ -n "$SIGNING_KEY" ]]; then
-                gpg --batch --import <<< "$SIGNING_KEY"
-                packaging/debian/publish.sh --sign $INPUTS
-              else
-                packaging/debian/publish.sh $INPUTS
-              fi
-            '
+            bash -euo pipefail /work/packaging/debian/ci/index-repository.sh
 
       - name: Checksums
         env:
@@ -545,6 +501,11 @@ jobs:
             runner: ubuntu-24.04-arm
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          path: packaging
+
       - name: Download repository
         uses: actions/download-artifact@v8
         with:
@@ -559,31 +520,12 @@ jobs:
           fi
           docker run --rm \
             -v "$PWD/repo:/repo:ro" \
+            -v "$PWD/packaging:/packaging:ro" \
             -e SUITE \
             -e SIGNED="$signed" \
             -e DEBIAN_FRONTEND=noninteractive \
             debian:trixie \
-            bash -euo pipefail -c '
-              echo "deb [$SIGNED] file:/repo $SUITE main" > /etc/apt/sources.list.d/mori.list
-              apt-get update
-
-              # Installing everything the index offers is the point of this job:
-              # a package whose dependency Mori does not build fails here rather
-              # than on someone's laptop. cutefish-desktop is the one left out,
-              # because it depends on cutefish-plymouth-theme and Mori has no
-              # sources for that; see debian/plymouth-theme/MISSING.md. Bring it
-              # back when the theme exists or the dependency goes.
-              arch="$(dpkg --print-architecture)"
-              index="/repo/dists/$SUITE/main/binary-$arch/Packages"
-              if [[ ! -s "$index" ]]; then
-                echo "No package index at $index." >&2
-                exit 1
-              fi
-              packages="$(sed -n "s/^Package: //p" "$index" | grep -vx cutefish-desktop | sort -u | tr "\\n" " ")"
-              echo "Installing: $packages"
-              apt-get install -y $packages
-              dpkg -l | grep cutefish
-            '
+            bash -euo pipefail /packaging/debian/ci/install-check.sh
 
   publish:
     name: Publish

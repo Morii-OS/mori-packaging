@@ -76,19 +76,11 @@ jobs:
       - name: Build ISO
         run: |
           docker run --rm --privileged \
-            -v "$PWD/iso:/work" \
-            -w /work \
+            -v "$PWD:/work" \
+            -w /work/iso \
             -e NAME \
             debian:trixie \
-            bash -euxo pipefail -c '
-              apt-get update
-              apt-get install -y --no-install-recommends \
-                apt-utils \
-                ca-certificates \
-                live-build
-
-              ./build.sh "$NAME"
-            '
+            bash -euxo pipefail /work/iso/ci-build.sh
           sudo chown -R "$(id -u):$(id -g)" iso
 
       - name: Checksums
