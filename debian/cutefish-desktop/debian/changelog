@@ -3,5 +3,10 @@ cutefish-desktop (1.0) UNRELEASED; urgency=medium
   * Initial release.
   * Version every Cutefish package 1.0.
   * Add cutefish-release, which names the system Cutefish in os-release.
+  * Mori OS: os-release names the system Mori OS and sets ID=mori, keeping
+    ID_LIKE=debian and VERSION_CODENAME=trixie. The package names, the
+    diversion and the D-Bus and Wayland identifiers are unchanged, so the
+    desktop keeps finding its own components; mori-files and mori-settings
+    accept both ID=cutefish and ID=mori.
 
  -- Reion Wong <reionwong@gmail.com>  Tue, 20 Oct 2026 07:03:34 +0800
