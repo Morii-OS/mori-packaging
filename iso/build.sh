@@ -83,6 +83,31 @@ fi
 
 lb clean --purge || true
 
+# What the medium says about itself when someone runs `xorriso -toc` on the file. live-build's defaults
+# are "Debian trixie <date>" as the volume and "Debian Live project" as the publisher, which is what an
+# image built here would otherwise be labelled with - and an image whose own metadata names another
+# project is the cosmetic-rename defect this phase is not supposed to ship. The volume id is limited to
+# 32 characters and the others to 128 by the standard; live-build warns rather than fails, so the length
+# is checked here. @ISOVOLUME_TS@ is live-build's own substitution, kept so the volume matches the
+# build's timestamp rather than the clock of whoever ran it.
+ISO_VOLUME="MORI_LIVE_@ISOVOLUME_TS@"
+ISO_PUBLISHER="Mori OS; https://github.com/Morii-OS"
+ISO_APPLICATION="Mori OS live image"
+(( ${#ISO_VOLUME} <= 32 )) || { echo "ISO volume id would be ${#ISO_VOLUME} characters, the limit is 32" >&2; exit 1; }
+
+# The boot entries. A serial console is not something a release image should carry - it duplicates the
+# log on machines where the kernel picks another device first - but a validation image has to be usable
+# with nobody at the machine, and this host can boot a guest without showing one. So it is opt-in, and
+# the image built with it is a development image, which is what the artifact is labelled.
+APPEND="boot=live components quiet loglevel=3 splash plymouth.force-scale=1 username=mori hostname=mori nouveau.atomic=1"
+if [[ -n "${MORI_SERIAL_CONSOLE:-}" ]]; then
+    APPEND="$APPEND console=$MORI_SERIAL_CONSOLE"
+    echo "==> [boot] serial console: console=$MORI_SERIAL_CONSOLE (validation image, not a release setting)"
+fi
+
+# `boot=live components` is live-boot's own syntax, so the initramfs is named rather than left to the
+# mode's default: an image whose bootloader passes options one initramfs understands and whose
+# initramfs is another one's does not mount its own filesystem, and the failure looks like a bad ISO.
 lb config \
     --mode debian \
     --distribution trixie \
@@ -92,7 +117,11 @@ lb config \
     --archive-areas "main contrib non-free-firmware" \
     --apt-recommends false \
     --debootstrap-options "--include=ca-certificates" \
-    --bootappend-live "boot=live components quiet loglevel=3 splash plymouth.force-scale=1 username=mori hostname=mori nouveau.atomic=1"
+    --initramfs live-boot \
+    --iso-volume "$ISO_VOLUME" \
+    --iso-publisher "$ISO_PUBLISHER" \
+    --iso-application "$ISO_APPLICATION" \
+    --bootappend-live "$APPEND"
 
 lb build
 
