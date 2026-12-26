@@ -166,3 +166,15 @@ configuration, the web tooling and the workflow files are Mori's own work and ca
 no licence of their own, because no `LICENSE` file exists here. Choosing one is the
 owner's decision and not a mechanical part of this migration, so the gap is written
 down instead of guessed at.
+
+## Status and contributing
+
+**Status.** Mori CI builds every package from `Morii-OS/*` sources on the nightly schedule and on
+push, and leaves the result as an artifact. The ISO job is gated on a configured archive and
+reports **skipped** rather than green when there is none. Nothing is published: there is no Mori
+APT repository, no Mori download host, no signing key of Mori's own and no Mori ISO to install.
+The `.deb` files from a run's artifacts are the only way to install Mori's build today.
+
+**Contributing.** [How to send a change](https://github.com/Morii-OS/.github/blob/main/CONTRIBUTING.md) -
+[build guide](https://github.com/Morii-OS/mori-os/blob/main/docs/building.md) -
+[where to ask](https://github.com/Morii-OS/.github/blob/main/SUPPORT.md)
