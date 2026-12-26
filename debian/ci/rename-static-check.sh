@@ -52,6 +52,18 @@ while read -r oldpkg newpkg; do
     fi
   done
 
+  # The other way a renamed package ends up owning nothing, and the one no leftover file names:
+  # dh_auto_install installs into debian/<package> only while a source package has a single
+  # binary stanza, and into debian/tmp from two onwards. A rename adds the transitional, which
+  # is a second stanza, so the files land in debian/tmp and - with no .install to move them out
+  # - the package is built owning nothing. Either it has its own install file, or its rules
+  # names debian/<package> as the directory it fills.
+  if [[ ! -e "$dir/$newpkg.install" && ! -e "$dir/$newpkg.install-arch-indep" ]] \
+     && ! grep -q "debian/$newpkg" "$dir/rules" 2>/dev/null; then
+    report "$newpkg" "$dir has no $newpkg.install and its rules never names debian/$newpkg, \
+so the transitional's second stanza moves the install to debian/tmp and $newpkg owns nothing"
+  fi
+
   # The relation fields that make the old name upgrade into the new one.
   for field in Provides Breaks Replaces; do
     if ! awk -v p="$newpkg" -v f="$field" '
