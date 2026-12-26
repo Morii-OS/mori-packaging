@@ -28,6 +28,14 @@ fail=0
 
 # contents <dir> <package>: the file list of the single .deb of <package> in <dir>,
 # normalised so only the paths are compared.
+#
+# One path is allowed to differ, and it is the one a rename cannot avoid: Debian policy names
+# the documentation directory after the binary package, so /usr/share/doc/cutefish-qt-plugins
+# becomes /usr/share/doc/mori-qt-plugins whether or not anything else moved. Leaving the old
+# name there would be worse than the difference - it is the one directory every installed system
+# shows to anyone who runs `ls /usr/share/doc`. The substitution is therefore anchored to that
+# prefix and to nothing else, so a payload file that moved, changed name or disappeared is still
+# a failure, and the doc pair is printed on the ok line rather than assumed away.
 contents() {
   local dir=$1 package=$2 deb count
   count=$(find "$dir" -maxdepth 1 -name "${package}_*.deb" | wc -l)
@@ -36,7 +44,16 @@ contents() {
     return 1
   fi
   deb=$(find "$dir" -maxdepth 1 -name "${package}_*.deb")
-  dpkg-deb -c "$deb" | awk '{ print $NF }' | grep -v '^\./$' | sort
+  dpkg-deb -c "$deb" | awk '{ print $NF }' | grep -v '^\./$' \
+    | sed "s|^\./usr/share/doc/${package}/|./usr/share/doc/@DOC@/|" | sort
+}
+
+# docdir <dir> <package>: succeeds when that package's .deb carries its own documentation
+# directory, which the normalisation above is only ever meant to stand in for.
+docdir() {
+  local deb
+  deb=$(find "$1" -maxdepth 1 -name "${2}_*.deb")
+  dpkg-deb -c "$deb" | awk '{ print $NF }' | grep -q "^\./usr/share/doc/${2}/$"
 }
 
 while read -r oldpkg newpkg; do
@@ -56,7 +73,15 @@ while read -r oldpkg newpkg; do
     fail=1
     continue
   fi
-  printf 'ok   %-28s -> %-24s %s files\n' "$oldpkg" "$newpkg" "$(printf '%s\n' "$oldlist" | wc -l)"
+  # Without this the normalisation could be comparing an absence with an absence and call it a
+  # match: a package that ships no documentation directory at all is a packaging defect of its own.
+  if ! docdir "$old" "$oldpkg" || ! docdir "$new" "$newpkg"; then
+    echo "FAIL $oldpkg -> $newpkg: one of the two ships no /usr/share/doc/$oldpkg or /usr/share/doc/$newpkg" >&2
+    fail=1
+    continue
+  fi
+  printf 'ok   %-28s -> %-24s %s files  (doc: /usr/share/doc/%s -> /usr/share/doc/%s)\n' \
+    "$oldpkg" "$newpkg" "$(printf '%s\n' "$oldlist" | wc -l)" "$oldpkg" "$newpkg"
 done < "$pairs"
 
 exit "$fail"
