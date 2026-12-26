@@ -31,7 +31,7 @@ there is no Mori archive published yet, so a build without one is not possible.}
 # Spelled out rather than filtered by pattern, because the mistake this guards
 # against is someone restoring the old line to get a green build.
 case "$MORI_APT_LINE" in
-    *cutefish*|*download.cutefish.org*)
+    *cutefish*|*download.cutefish.org*)  # identity-scan:ignore - this case rejects the line
         echo "MORI_APT_LINE names an archive Mori does not operate:" >&2
         echo "  $MORI_APT_LINE" >&2
         echo "A Mori image must install from a repository Mori builds and signs." >&2
