@@ -1,7 +1,19 @@
-# packaging
+# Mori packaging
 
-Distribution packaging for the Cutefish desktop. The project repositories carry
-no packaging of their own; it all lives here.
+Distribution packaging for the Mori desktop: the Debian source layout, the Mori APT
+repository workflow and the Debian 13 live ISO. The project repositories carry no
+packaging of their own; it all lives here.
+
+This repository is Mori's copy of
+[`cutefishos/packaging`](https://github.com/cutefishos/packaging), and the
+`cutefish-*` names inside it — source package names, `debian/` directory names, the
+`versions` keys — are kept deliberately: they are the identifiers other software,
+existing upgrade paths and the upstream archive all refer to. What a person installs
+and boots is Mori — `mori-plymouth-theme`, `ID=mori`, `mori-debian-13-*` artifacts.
+No Mori build installs from or publishes to a host Mori does not run:
+`iso/build.sh` refuses a missing `MORI_APT_LINE` and refuses an upstream signing key,
+and `web/publish.sh` refuses to run without `MORI_DOWNLOAD_BASE`. Upstream URLs that
+appear inside `debian/copyright` files are attribution and stay there.
 
 - `versions` lists each project's upstream version.
 - `debian/<project>/debian/` is the `debian/` directory of that project's
@@ -20,6 +32,21 @@ cutefish-core/
 packaging/
 ```
 
+Under Morii-OS the checkouts are named `mori-*` instead, which is not the name
+in `versions`. `project-map` at the top of this repository pairs the two, and
+`build.sh` reads it, so no symlink or copy step is needed:
+
+```shell
+debian/build.sh --map      # every project, the checkout it resolves to, its commit
+```
+
+A project with no line in `project-map` is looked up under its own name, so an
+unrenamed upstream workspace works without the file. A project whose
+`debian/<project>/MISSING.md` exists has no Mori sources at all; `build.sh`
+leaves it out of every build and prints why rather than failing, and naming it
+explicitly is an error. `debian/project-source.sh <project>` answers the same
+question for CI: repository URL and directory, or exit 3 for a documented gap.
+
 Install the build tools, then build:
 
 ```shell
@@ -28,12 +55,19 @@ debian/build.sh --install               # every package, in dependency order
 debian/build.sh cutefish-core settings  # just these
 ```
 
-Packages are built in the order of the Build-Depends and Depends in their
-control files. With `--install`, each package's build dependencies are
-installed first and the package itself afterwards, so the next one can build
-against it; without it, those must already be installed.
+On a machine that already runs this desktop, read the transaction first:
+`apt-get -s install <packages> | grep '^Remv'` should print nothing, because a
+development package satisfied by a different runtime library will replace the
+one the running system uses.
 
-Each package is built from its checkout's committed HEAD, as a
+`--install` is the option for a throwaway container: it installs each package
+into the machine's own dpkg database as it goes, which is how the next package
+finds it. Without it, the build dependencies must already be there and nothing
+is installed — so build without it on a machine you use, and inspect what came
+out of `out/debian/` instead.
+
+Packages are built in the order of the Build-Depends and Depends in their
+control files, and each is built from its checkout's committed HEAD, as a
 `3.0 (quilt)` source package with a `.orig.tar.xz` exported by `git archive`.
 A `debian/<project>/vendor` file names untracked trees of the checkout that go
 into that tarball as well, such as the Skia sources cutefish-toolkit's
@@ -57,29 +91,55 @@ with the default GnuPG key.
 
 ## APT repository
 
-CI builds snapshots each night and on each push here, and publishes them. It
-builds only the packages whose commit or packaging changed since the last
-publish, along with every package built against one of them, and takes the
-rest from the last publish as they are; a change to `versions` or
-`debian/build.sh` rebuilds everything:
+Mori publishes no APT repository, and CI cannot: the bucket variables are empty
+and the publish steps refuse to run without them. What CI does on a push or the
+nightly schedule is build from `Morii-OS/*` sources and leave the result as an
+artifact, so installing Mori today means taking the `.deb` files out of a run's
+artifacts and installing those.
 
-```
-sudo curl -fsSLo /etc/apt/keyrings/cutefish.asc https://download.cutefish.org/debian/cutefish.asc
-echo "deb [signed-by=/etc/apt/keyrings/cutefish.asc] https://download.cutefish.org/debian trixie-nightly main" \
-  | sudo tee /etc/apt/sources.list.d/cutefish.list
-sudo apt update
-sudo apt install cutefish-desktop
-```
+Upstream's archive is Cutefish's own, with Cutefish's key and Cutefish's
+packages, and nothing in this repository points at it any more:
+
+- `cutefish-desktop` used to ship `cutefish-reef.sources` and its keyring as
+  conffiles under `/etc/apt/sources.list.d`, so every system that installed the
+  metapackage kept pulling from `download.cutefish.org` even when the packages
+  came from here. Being conffiles, a rebuild neither overwrote an edit nor
+  fixed the URL. They are gone; a Mori archive needs its own host, key and
+  `.sources`, and until it has them the metapackage adds none.
+- `iso/build.sh` renders its archive list from `MORI_APT_LINE`, refuses a line
+  naming upstream's host, and fails when the variable is unset.
+- `web/publish.sh` needs `MORI_DOWNLOAD_BASE` for the same reason, and
+  `web/index.sh` prints that Mori publishes no repository unless
+  `MORI_APT_LINE`, `MORI_FINGERPRINT` and `MORI_KEY_URL` are all set.
+- `debian/fetch-published.sh` takes its URL as an argument and has no default,
+  which is how a Mori archive gets compared against upstream's.
+
+Once a Mori archive does exist, a run takes unchanged packages from the last
+publish instead of rebuilding them: only what changed, plus everything built
+against it. A change to `versions` or `debian/build.sh` rebuilds the lot.
+`PUBLISHED` is the archive's URL, and a run that asks to reuse packages with no
+archive configured fails rather than falling back to upstream's.
 
 ## ISO
 
-The ISO installs `cutefish-desktop` from download.cutefish.org. CI builds it for
-amd64 and arm64 after each package publish; to build it locally for the
-machine's architecture, as root:
+The ISO installs `cutefish-desktop` from the archive named by `MORI_APT_LINE`,
+rendered into `iso/config/archives/mori.list.chroot` from
+`mori.list.chroot.in`. `iso.yml` reads that value from the repository variable
+of the same name and gates the build job on it, so a run with no configured
+archive reports the build as **skipped**, never green; Mori has published no
+ISO. A run builds an image as an artifact and only writes it to a bucket on a
+`publish: true` dispatch with `BUCKET` set. To build locally for the machine's
+architecture, as root:
 
 ```shell
-iso/build.sh
+MORI_APT_LINE='deb [signed-by=/usr/share/keyrings/mori.asc] https://downloads.example/debian trixie main' \
+MORI_APT_KEY=https://downloads.example/mori.asc iso/build.sh
 ```
+
+`downloads.example` is a placeholder host, not an address to try: `.example` is a
+reserved top-level domain, which is how this file says "fill in your own archive"
+without pointing anyone at a repository that is not Mori's. Replace both values with
+the archive you actually build against.
 
 The live session needs atomic KMS, which the compositor requires. Nouveau
 exposes it only when booted with `nouveau.atomic=1`; the ISO adds it to the
@@ -91,12 +151,35 @@ so installed systems keep it.
 Change the project's line in `versions` and add a matching entry to its
 `debian/changelog` with `dch`.
 
-cutefish-release, built with the cutefish-desktop metapackage, names the
-system Cutefish in `/usr/lib/os-release` and takes its version from
-cutefish-desktop's, so releasing the desktop releases the system. It keeps
-Debian's `VERSION_CODENAME`, which changes only when the Debian base moves to
-its next release.
+cutefish-release, built with the cutefish-desktop metapackage, names the system
+Mori OS in `/usr/lib/os-release` — `ID=mori`, Mori's home, support and issue
+URLs — and takes its version from cutefish-desktop's, so releasing the desktop
+releases the system. It keeps Debian's `VERSION_CODENAME` and its
+`ID_LIKE=debian`, which change only when the Debian base moves to its next
+release. `mori-settings` reads `ID` to decide whether its About page has to say
+which system it is running on, so that file is what makes the desktop report
+Mori rather than leaving a Debian or Cutefish name on screen.
 
 ## License
 
-Each package's licence is in its `debian/copyright`.
+Each package's licence is in its `debian/copyright` — 26 of those files, one per
+project, written from the upstream trees rather than summarised, including the
+third-party notices for Skia, PDFium and the OFL test fonts.
+
+What that does not cover is this repository: the build scripts, the ISO
+configuration, the web tooling and the workflow files are Mori's own work and carry
+no licence of their own, because no `LICENSE` file exists here. Choosing one is the
+owner's decision and not a mechanical part of this migration, so the gap is written
+down instead of guessed at.
+
+## Status and contributing
+
+**Status.** Mori CI builds every package from `Morii-OS/*` sources on the nightly schedule and on
+push, and leaves the result as an artifact. The ISO job is gated on a configured archive and
+reports **skipped** rather than green when there is none. Nothing is published: there is no Mori
+APT repository, no Mori download host, no signing key of Mori's own and no Mori ISO to install.
+The `.deb` files from a run's artifacts are the only way to install Mori's build today.
+
+**Contributing.** [How to send a change](https://github.com/Morii-OS/.github/blob/main/CONTRIBUTING.md) -
+[build guide](https://github.com/Morii-OS/mori-os/blob/main/docs/building.md) -
+[where to ask](https://github.com/Morii-OS/.github/blob/main/SUPPORT.md)
