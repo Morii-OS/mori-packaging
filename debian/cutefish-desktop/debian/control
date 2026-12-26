@@ -7,7 +7,7 @@ Standards-Version: 4.7.2
 Rules-Requires-Root: no
 Homepage: https://github.com/Morii-OS/mori-packaging
 
-Package: cutefish-desktop
+Package: mori-desktop
 Architecture: all
 Depends: cutefish-calculator,
          cutefish-calendar,
@@ -18,18 +18,18 @@ Depends: cutefish-calculator,
          cutefish-dm,
          cutefish-filemanager,
          cutefish-framework,
-         cutefish-icon-theme,
+         mori-icon-theme,
          mori-plymouth-theme,
          cutefish-preview,
-         cutefish-qt-plugins,
-         cutefish-release,
+         mori-qt-plugins,
+         mori-release,
          cutefish-settings,
          cutefish-system-monitor,
          cutefish-terminal,
          cutefish-text-editor,
          cutefish-toolkit,
          cutefish-video-player,
-         cutefish-wallpapers,
+         mori-wallpapers,
          sound-theme-freedesktop,
          xdg-desktop-portal-cutefish,
          ${misc:Depends}
@@ -39,17 +39,63 @@ Recommends: cutefish-computer-use,
             fonts-noto-color-emoji,
             fonts-noto-core,
             fonts-noto-mono
+Provides: cutefish-desktop (= ${binary:Version}), ${misc:Provides}
+Breaks: cutefish-desktop (<< 1.0.9)
+Replaces: cutefish-desktop (<< 1.0.9)
 Description: Mori OS desktop environment
  This metapackage installs the complete Mori desktop: the compositor and
  shell, the display manager, the system components and the applications.
  It also makes Firefox show its menus in the global menu bar by default.
 
-Package: cutefish-release
+Package: mori-release
 Section: admin
 Architecture: all
 Depends: base-files, ${misc:Depends}
+Provides: cutefish-release (= ${binary:Version}), ${misc:Provides}
+Breaks: cutefish-release (<< 1.0.9)
+Replaces: cutefish-release (<< 1.0.9)
 Description: Mori OS release information
  This package names the system Mori OS in /usr/lib/os-release, which
  /etc/os-release points to, in place of the Debian file, which it moves
  aside. The system stays compatible with Debian: it keeps Debian's
  codename and declares itself Debian-like.
+
+# The entry point of the migration. apt offers an upgrade only of a package it
+# already considers installed, and on an existing system that package is cutefish-desktop, not
+# mori-desktop: with nothing answering under the old name, dist-upgrade finds nothing to do
+# and cutefish-desktop stays on disk holding files mori-desktop has no record of. That is the case
+# debian/ci/upgrade-check.sh tests. This owns no files - the rename moves none - so it
+# installs at zero size and declares only that mori-desktop must be present at the same
+# version. Once the archive holds no cutefish-desktop older than this, the stanza can go.
+Package: cutefish-desktop
+Section: oldlibs
+Priority: optional
+Architecture: all
+Depends: mori-desktop (= ${binary:Version}), ${misc:Depends}
+Provides: cutefish-desktop (= ${binary:Version})
+Breaks: cutefish-desktop (<< 1.0.9)
+Replaces: cutefish-desktop (<< 1.0.9)
+Description: Mori OS transitional package
+ The package was renamed to mori-desktop. This one pulls mori-desktop in and owns no files of
+ its own, so an existing system migrates on its next upgrade instead of keeping the
+ old name. It can be removed once the migration is done.
+
+# The entry point of the migration. apt offers an upgrade only of a package it
+# already considers installed, and on an existing system that package is cutefish-release, not
+# mori-release: with nothing answering under the old name, dist-upgrade finds nothing to do
+# and cutefish-release stays on disk holding files mori-release has no record of. That is the case
+# debian/ci/upgrade-check.sh tests. This owns no files - the rename moves none - so it
+# installs at zero size and declares only that mori-release must be present at the same
+# version. Once the archive holds no cutefish-release older than this, the stanza can go.
+Package: cutefish-release
+Section: oldlibs
+Priority: optional
+Architecture: all
+Depends: mori-release (= ${binary:Version}), ${misc:Depends}
+Provides: cutefish-release (= ${binary:Version})
+Breaks: cutefish-release (<< 1.0.9)
+Replaces: cutefish-release (<< 1.0.9)
+Description: Mori OS transitional package
+ The package was renamed to mori-release. This one pulls mori-release in and owns no files of
+ its own, so an existing system migrates on its next upgrade instead of keeping the
+ old name. It can be removed once the migration is done.

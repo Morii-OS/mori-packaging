@@ -1,0 +1,14 @@
+# Binary packages renamed by the Mori migration, as "<old> <new>" per line.
+#
+# Feeds debian/ci/rename-parity.sh and debian/ci/upgrade-check.sh, and it is the list
+# those checks are only as good as: a rename done without adding its line here is a
+# rename nobody checks, so the wave and this file move together.
+#
+# Wave 1 - the level-0 packages with no dependants inside the desktop, plus the identity
+# layer. Source package names are deliberately absent: renaming a source name would
+# break the upgrade path this whole file exists to protect.
+cutefish-icon-theme mori-icon-theme
+cutefish-wallpapers mori-wallpapers
+cutefish-qt-plugins mori-qt-plugins
+cutefish-desktop mori-desktop
+cutefish-release mori-release

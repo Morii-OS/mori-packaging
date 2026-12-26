@@ -7,8 +7,31 @@ Build-Depends: cmake,
 Standards-Version: 4.7.2
 Homepage: https://github.com/Morii-OS/mori-wallpapers
 
-Package: cutefish-wallpapers
+Package: mori-wallpapers
 Architecture: all
 Depends: ${misc:Depends}
+Provides: cutefish-wallpapers (= ${binary:Version}), ${misc:Provides}
+Breaks: cutefish-wallpapers (<< 1.0.9)
+Replaces: cutefish-wallpapers (<< 1.0.9)
 Description: Mori OS wallpapers
  A collection of background images for the Mori desktop and lock screen.
+
+# The entry point of the migration. apt offers an upgrade only of a package it
+# already considers installed, and on an existing system that package is cutefish-wallpapers, not
+# mori-wallpapers: with nothing answering under the old name, dist-upgrade finds nothing to do
+# and cutefish-wallpapers stays on disk holding files mori-wallpapers has no record of. That is the case
+# debian/ci/upgrade-check.sh tests. This owns no files - the rename moves none - so it
+# installs at zero size and declares only that mori-wallpapers must be present at the same
+# version. Once the archive holds no cutefish-wallpapers older than this, the stanza can go.
+Package: cutefish-wallpapers
+Section: oldlibs
+Priority: optional
+Architecture: all
+Depends: mori-wallpapers (= ${binary:Version}), ${misc:Depends}
+Provides: cutefish-wallpapers (= ${binary:Version})
+Breaks: cutefish-wallpapers (<< 1.0.9)
+Replaces: cutefish-wallpapers (<< 1.0.9)
+Description: Mori OS transitional package
+ The package was renamed to mori-wallpapers. This one pulls mori-wallpapers in and owns no files of
+ its own, so an existing system migrates on its next upgrade instead of keeping the
+ old name. It can be removed once the migration is done.

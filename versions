@@ -2,9 +2,9 @@
 # PKGBUILDs) follow these; debian/build.sh checks that they do.
 cutefish-toolkit 1.0
 cutefish-framework 1.0
-qt-plugins 1.0
-icons 1.0
-wallpapers 1.0
+qt-plugins 1.1
+icons 1.1
+wallpapers 1.1
 plymouth-theme 1.0
 cutefish-core 1.0
 cutefish-dm 1.0
@@ -25,4 +25,4 @@ cutefish-compositor 1.0
 cutefish-computer-use 1.0
 cutefish-installer 1.0
 cutefish-webkit 2.54.6
-cutefish-desktop 1.0
+cutefish-desktop 1.1

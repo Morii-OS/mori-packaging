@@ -1,9 +1,13 @@
-cutefish-wallpapers (1.0-1) UNRELEASED; urgency=medium
+cutefish-wallpapers (1.1-1) UNRELEASED; urgency=medium
 
+  [ Reion Wong ]
   * Move the packaging to https://github.com/cutefishos/packaging.
   * Version every Cutefish package 1.0.
 
- -- Reion Wong <reionwong@gmail.com>  Tue, 20 Oct 2026 07:03:34 +0800
+  [ Mori OS ]
+  * Rename the binary package to mori-wallpapers.
+
+ -- Mori OS <devel@morii-os.invalid>  Sat, 26 Dec 2026 12:14:18 +0000
 
 cutefish-wallpapers (0.5) UNRELEASED; urgency=low
 

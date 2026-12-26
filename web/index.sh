@@ -154,9 +154,9 @@ repository:</p>
 sudo curl -fsSLo /etc/apt/keyrings/mori.asc $MORI_KEY_URL
 gpg --show-keys /etc/apt/keyrings/mori.asc
 echo "$MORI_APT_LINE" \\
-  | sudo tee /etc/apt/sources.list.d/mori.sources
+  | sudo tee /etc/apt/sources.list.d/mori.list
 sudo apt update
-sudo apt install cutefish-desktop</code></pre>
+sudo apt install mori-desktop</code></pre>
 
 <h2>Signing key</h2>
 <pre><code>Mori OS Archive Key

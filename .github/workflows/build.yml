@@ -47,8 +47,35 @@ env:
   BUCKET: ""
 
 jobs:
+  # Nothing below runs until these pass, because both fail in a way a build cannot see.
+  #
+  # A rename that moves a Package: line and not the debian/<name>.install beside it builds,
+  # uploads and installs a package that owns no files at all: debhelper reads the install
+  # file named after the binary package and ignores the old one without a word. The check
+  # reads the control files and the rename list, so it costs seconds instead of an hour of
+  # compiling a green artifact that ships nothing.
+  #
+  # The identity scan is the Phase 4 package-independence gate, and it belongs in CI rather
+  # than in a report because the last time this repository was checked by reading, main's
+  # workflow fetched every project from github.com/cutefishos and named download.cutefish.org
+  # as its publish target while the README said the opposite. If a restored URL or a pasted
+  # bucket name reappears, the build stops here.
+  identity:
+    name: Package identity
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Check the rename metadata
+        run: debian/ci/rename-static-check.sh
+
+      - name: Check no build or publish path points at Cutefish infrastructure
+        run: debian/ci/identity-scan.sh
+
   changes:
     name: Changes
+    needs: identity
     runs-on: ubuntu-24.04
     outputs:
       changed: ${{ steps.compare.outputs.changed }}
