@@ -24,7 +24,7 @@ Architecture: any
 Depends: power-profiles-daemon,
          cutefish-toolkit,
          cutefish-framework,
-         cutefish-wallpapers,
+         mori-wallpapers,
          ${misc:Depends},
          ${shlibs:Depends}
 Description: system settings for the Mori desktop

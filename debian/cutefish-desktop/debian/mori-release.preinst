@@ -1,0 +1,36 @@
+#!/bin/sh
+set -e
+
+#DEBHELPER#
+
+# /usr/lib/os-release is diverted rather than owned outright, so that Debian's own file
+# is moved aside instead of replaced, and the divert is recorded against the package that
+# asked for it. dpkg-divert allows exactly one owner per diverted path: a second --add for
+# the same path is not an extra record, it is an error -
+#
+#   dpkg-divert: error: 'diversion of ... by mori-release' clashes with
+#                'diversion of ... by cutefish-release'
+#
+# so a system installed before the rename could not install this package at all, and with
+# set -e above the transaction aborts. Before the rename the two records had the same name
+# and the question never came up.
+#
+# The handover is done here, in a preinst, ahead of any of this package's files being
+# unpacked: release the old record and add the new one, with no window in which nothing
+# diverts the path, because --remove --rename puts the diverted copy back and the
+# --add --rename that follows moves it aside again before this script returns.
+#
+# The argument test is what keeps an aborted upgrade from touching a divert it was never
+# given permission to change: preinst also runs as abort-upgrade and abort-deconfigure.
+if [ "$1" = install ] || [ "$1" = upgrade ]; then
+    if dpkg-divert --list \
+       | grep -q '^diversion of /usr/lib/os-release to /usr/lib/os-release\.debian by cutefish-release$'; then
+        dpkg-divert --package cutefish-release --rename \
+            --divert /usr/lib/os-release.debian --remove /usr/lib/os-release
+    fi
+
+    dpkg-divert --package mori-release --rename \
+        --divert /usr/lib/os-release.debian --add /usr/lib/os-release
+fi
+
+exit 0
