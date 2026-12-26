@@ -26,8 +26,31 @@ pairs=${3:?usage: rename-parity.sh OLD-DEBS NEW-DEBS PAIRS}
 
 fail=0
 
-# contents <dir> <package>: the file list of the single .deb of <package> in <dir>,
-# normalised so only the paths are compared.
+# paths <dir> <package>: every entry of that package's one .deb, unnormalised.
+#
+# dpkg-deb prints a symlink as "<mode> <owner> <size> <date> ./link -> target", so the last field
+# of such a line is the link's other end and not its own path. Reading $NF alone would compare
+# only where links point, and an icon theme is mostly links: two archives could then agree while
+# every link had moved. The path is the field before " -> ", which only a symlink line has, so
+# both halves are kept and a file whose name contains those characters is still read as a path.
+paths() {
+  local dir=$1 package=$2 deb count
+  count=$(find "$dir" -maxdepth 1 -name "${package}_*.deb" | wc -l)
+  if (( count != 1 )); then
+    echo "expected exactly one ${package}_*.deb in $dir, found $count" >&2
+    return 1
+  fi
+  deb=$(find "$dir" -maxdepth 1 -name "${package}_*.deb")
+  dpkg-deb -c "$deb" | awk '{
+    prefix = $0; link = ""
+    if ($1 ~ /^l/ && match($0, / -> /)) { link = substr($0, RSTART + 4); prefix = substr($0, 1, RSTART - 1) }
+    n = split(prefix, field, " ")
+    print field[n] (link == "" ? "" : " -> " link)
+  }'
+}
+
+# normalize <list> <package>: the doc-directory substitution applied to an already-captured list,
+# sorted so diff sees a stable order.
 #
 # One path is allowed to differ, and it is the one a rename cannot avoid: Debian policy names
 # the documentation directory after the binary package, so /usr/share/doc/cutefish-qt-plugins
@@ -36,29 +59,33 @@ fail=0
 # shows to anyone who runs `ls /usr/share/doc`. The substitution is therefore anchored to that
 # prefix and to nothing else, so a payload file that moved, changed name or disappeared is still
 # a failure, and the doc pair is printed on the ok line rather than assumed away.
-contents() {
-  local dir=$1 package=$2 deb count
-  count=$(find "$dir" -maxdepth 1 -name "${package}_*.deb" | wc -l)
-  if (( count != 1 )); then
-    echo "expected exactly one ${package}_*.deb in $dir, found $count" >&2
-    return 1
-  fi
-  deb=$(find "$dir" -maxdepth 1 -name "${package}_*.deb")
-  dpkg-deb -c "$deb" | awk '{ print $NF }' | grep -v '^\./$' \
-    | sed "s|^\./usr/share/doc/${package}/|./usr/share/doc/@DOC@/|" | sort
+normalize() {
+  printf '%s\n' "$1" | grep -v '^\./$' \
+    | sed "s|^\./usr/share/doc/${2}/|./usr/share/doc/@DOC@/|" | sort
 }
 
-# docdir <dir> <package>: succeeds when that package's .deb carries its own documentation
-# directory, which the normalisation above is only ever meant to stand in for.
+# docdir <list> <package>: succeeds when an already-captured list carries the package's own
+# documentation directory, which the normalisation above is only ever meant to stand in for.
+#
+# Grepping here would be a mistake as much as a style point: this script runs under pipefail, and
+# grep -q stops reading at its first match, which makes dpkg-deb die of a broken pipe and turns a
+# list that does contain the directory into a failed test. The list is passed in, so there is no
+# pipeline left to break.
 docdir() {
-  local deb
-  deb=$(find "$1" -maxdepth 1 -name "${2}_*.deb")
-  dpkg-deb -c "$deb" | awk '{ print $NF }' | grep -q "^\./usr/share/doc/${2}/$"
+  local line
+  while IFS= read -r line; do
+    [[ $line == "./usr/share/doc/${2}/" ]] && return 0
+  done <<< "$1"
+  return 1
 }
 
 while read -r oldpkg newpkg; do
   [[ -z "$oldpkg" || "$oldpkg" == \#* ]] && continue
-  if ! oldlist=$(contents "$old" "$oldpkg") || ! newlist=$(contents "$new" "$newpkg"); then
+  if ! oldraw=$(paths "$old" "$oldpkg") || ! newraw=$(paths "$new" "$newpkg"); then
+    fail=1
+    continue
+  fi
+  if ! oldlist=$(normalize "$oldraw" "$oldpkg") || ! newlist=$(normalize "$newraw" "$newpkg"); then
     fail=1
     continue
   fi
@@ -75,7 +102,7 @@ while read -r oldpkg newpkg; do
   fi
   # Without this the normalisation could be comparing an absence with an absence and call it a
   # match: a package that ships no documentation directory at all is a packaging defect of its own.
-  if ! docdir "$old" "$oldpkg" || ! docdir "$new" "$newpkg"; then
+  if ! docdir "$oldraw" "$oldpkg" || ! docdir "$newraw" "$newpkg"; then
     echo "FAIL $oldpkg -> $newpkg: one of the two ships no /usr/share/doc/$oldpkg or /usr/share/doc/$newpkg" >&2
     fail=1
     continue
