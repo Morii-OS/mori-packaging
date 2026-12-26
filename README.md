@@ -136,6 +136,11 @@ MORI_APT_LINE='deb [signed-by=/usr/share/keyrings/mori.asc] https://downloads.ex
 MORI_APT_KEY=https://downloads.example/mori.asc iso/build.sh
 ```
 
+`downloads.example` is a placeholder host, not an address to try: `.example` is a
+reserved top-level domain, which is how this file says "fill in your own archive"
+without pointing anyone at a repository that is not Mori's. Replace both values with
+the archive you actually build against.
+
 The live session needs atomic KMS, which the compositor requires. Nouveau
 exposes it only when booted with `nouveau.atomic=1`; the ISO adds it to the
 kernel command line and installs `/etc/modprobe.d/cutefish-nouveau-atomic.conf`,
