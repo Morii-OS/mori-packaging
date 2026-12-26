@@ -136,6 +136,11 @@ MORI_APT_LINE='deb [signed-by=/usr/share/keyrings/mori.asc] https://downloads.ex
 MORI_APT_KEY=https://downloads.example/mori.asc iso/build.sh
 ```
 
+`downloads.example` is a placeholder host, not an address to try: `.example` is a
+reserved top-level domain, which is how this file says "fill in your own archive"
+without pointing anyone at a repository that is not Mori's. Replace both values with
+the archive you actually build against.
+
 The live session needs atomic KMS, which the compositor requires. Nouveau
 exposes it only when booted with `nouveau.atomic=1`; the ISO adds it to the
 kernel command line and installs `/etc/modprobe.d/cutefish-nouveau-atomic.conf`,
@@ -166,3 +171,15 @@ configuration, the web tooling and the workflow files are Mori's own work and ca
 no licence of their own, because no `LICENSE` file exists here. Choosing one is the
 owner's decision and not a mechanical part of this migration, so the gap is written
 down instead of guessed at.
+
+## Status and contributing
+
+**Status.** Mori CI builds every package from `Morii-OS/*` sources on the nightly schedule and on
+push, and leaves the result as an artifact. The ISO job is gated on a configured archive and
+reports **skipped** rather than green when there is none. Nothing is published: there is no Mori
+APT repository, no Mori download host, no signing key of Mori's own and no Mori ISO to install.
+The `.deb` files from a run's artifacts are the only way to install Mori's build today.
+
+**Contributing.** [How to send a change](https://github.com/Morii-OS/.github/blob/main/CONTRIBUTING.md) -
+[build guide](https://github.com/Morii-OS/mori-os/blob/main/docs/building.md) -
+[where to ask](https://github.com/Morii-OS/.github/blob/main/SUPPORT.md)
