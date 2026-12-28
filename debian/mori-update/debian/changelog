@@ -1,3 +1,17 @@
+mori-update (6) UNRELEASED; urgency=medium
+
+  * apply refreshes apt's lists when they disagree with the signed index. On the
+    installed validation system the archive gained a version while apt's lists
+    still held the older one: apt answered "already the newest version",
+    downloaded nothing, and the updater reported only that the .deb "was not left
+    in /var/cache/apt/archives by the download" - true, and useless, because it
+    named neither the cause nor the remedy. apply now reads apt's candidate, runs
+    apt-get update once when it is not the version the verified index offers, and
+    if it still is not, refuses and names both versions. debian/ci/test-mori-update.sh
+    step 15 covers the read, both refresh outcomes and the failure of the refresh.
+
+ -- Mori OS <mori-os@noreply.local>  Mon, 28 Dec 2026 12:55:00 +0000
+
 mori-update (5) UNRELEASED; urgency=medium
 
   * A package whose files are on the machine counts as installed. On the

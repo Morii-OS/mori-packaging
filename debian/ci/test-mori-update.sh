@@ -557,6 +557,155 @@ assert not [p for p in payload["pending"] if p["package"] == "mori-lab"], payloa
   fi
 fi
 
+say "== step 15: apply makes apt's lists agree with the signed index =="
+# Measured on the installed system: the archive gained a version while apt's lists still
+# held the older one, apt answered "already the newest version", downloaded nothing, and
+# apply reported only that the .deb was not left in the cache. apt must not be run here -
+# the suite installs nothing and must not touch the machine's real lists - so the program
+# is loaded as a module and its command runner is replaced. That also proves apt_candidate
+# reads the version out of `apt-cache policy` rather than guessing it.
+python3 - "$program" <<'PYTHON' && ok "apt's candidate is read from apt-cache policy" \
+  || bad "apt_candidate did not parse apt-cache policy"
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader('m', sys.argv[1])
+spec = importlib.util.spec_from_loader('m', loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+calls = []
+
+
+class Done:
+    def __init__(self, out='', code=0):
+        self.stdout, self.returncode = out, code
+
+
+def fake_run(argv, env=None):
+    calls.append(list(argv))
+    return Done('mori-lab:\n  Installed: 1\n  Candidate: 2\n')
+
+
+module.run = fake_run
+assert module.apt_candidate('mori-lab') == '2', calls
+assert calls == [['apt-cache', 'policy', 'mori-lab']], calls
+PYTHON
+python3 - "$program" <<'PYTHON' && ok "no refresh when apt already offers the index version" \
+  || bad "apply asked apt for something it did not need"
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader('m', sys.argv[1])
+spec = importlib.util.spec_from_loader('m', loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+calls = []
+
+
+class Done:
+    def __init__(self, out='', code=0):
+        self.stdout, self.returncode = out, code
+
+
+def fake_run(argv, env=None):
+    calls.append(list(argv))
+    if argv[:2] == ['apt-cache', 'policy']:
+        return Done('Candidate: 2\n')
+    return Done()
+
+
+module.run = fake_run
+module.ensure_apt_offers(module.Config(None, {}), ['mori-lab'],
+                         {'mori-lab': {'version': '2'}})
+assert [c[:2] for c in calls] == [['apt-cache', 'policy']], calls
+PYTHON
+python3 - "$program" <<'PYTHON' && ok "a stale apt list is refreshed once, then the install can go on" \
+  || bad "the refresh did not resolve the mismatch"
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader('m', sys.argv[1])
+spec = importlib.util.spec_from_loader('m', loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+calls, state = [], {'candidate': '1'}
+
+
+class Done:
+    def __init__(self, out='', code=0):
+        self.stdout, self.returncode = out, code
+
+
+def fake_run(argv, env=None):
+    calls.append(list(argv))
+    if argv[:2] == ['apt-cache', 'policy']:
+        return Done('Candidate: %s\n' % state['candidate'])
+    if argv[:2] == ['apt-get', 'update']:
+        state['candidate'] = '2'
+        return Done('Hit:1 file:/repo InRelease\n')
+    return Done()
+
+
+module.run = fake_run
+module.ensure_apt_offers(module.Config(None, {}), ['mori-lab'],
+                         {'mori-lab': {'version': '2'}})
+assert [c[:2] for c in calls] == [['apt-cache', 'policy'], ['apt-get', 'update'],
+                                  ['apt-cache', 'policy']], calls
+PYTHON
+python3 - "$program" <<'PYTHON' && ok "when apt still disagrees the reason names both versions" \
+  || bad "the refusal did not say which version is which"
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader('m', sys.argv[1])
+spec = importlib.util.spec_from_loader('m', loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+
+
+class Done:
+    def __init__(self, out='', code=0):
+        self.stdout, self.returncode = out, code
+
+
+def fake_run(argv, env=None):
+    if argv[:2] == ['apt-cache', 'policy']:
+        return Done('Candidate: 1\n')
+    return Done('Hit:1 file:/repo InRelease\n')
+
+
+module.run = fake_run
+try:
+    module.ensure_apt_offers(module.Config(None, {}), ['mori-lab'],
+                             {'mori-lab': {'version': '2'}})
+except module.Blocked as error:
+    assert 'the signed index offers 2 but apt offers 1' in str(error), error
+    assert 'Nothing was installed' in str(error), error
+else:
+    raise AssertionError('a stale apt list that stayed stale was accepted')
+PYTHON
+python3 - "$program" <<'PYTHON' && ok "a failing apt-get update is refused as blocked, not as a download error" \
+  || bad "the failing refresh was not reported as blocked"
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader('m', sys.argv[1])
+spec = importlib.util.spec_from_loader('m', loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+
+
+class Done:
+    def __init__(self, out='', code=0):
+        self.stdout, self.returncode = out, code
+
+
+def fake_run(argv, env=None):
+    if argv[:2] == ['apt-cache', 'policy']:
+        return Done('Candidate: 1\n')
+    return Done('E: Some index files failed to download.', 100)
+
+
+module.run = fake_run
+try:
+    module.ensure_apt_offers(module.Config(None, {}), ['mori-lab'],
+                             {'mori-lab': {'version': '2'}})
+except module.Blocked as error:
+    assert 'apt-get update failed' in str(error), error
+else:
+    raise AssertionError('a failing apt-get update was accepted')
+PYTHON
+
 say
 say "mori-update: $passed passed, $failed failed"
 say "scratch tree removed; nothing was installed on this system."

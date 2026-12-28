@@ -616,6 +616,43 @@ def pending_set(metadata, installed):
     return out
 
 
+def apt_candidate(name):
+    """The version apt's own lists would install; '' when apt has no candidate."""
+    result = run(['apt-cache', 'policy', name])
+    for line in result.stdout.splitlines():
+        if line.strip().startswith('Candidate:'):
+            return line.split(':', 1)[1].strip()
+    return ''
+
+
+def ensure_apt_offers(config, names, expected):
+    """Make apt able to install what the verified index offers, or say why it cannot.
+
+    apt installs out of its own lists while this program reads the signed index
+    directly, and the two can disagree. Measured on an installed system: the archive
+    gained mori-update 5 while apt's lists still held 4, apt answered "already the
+    newest version", downloaded nothing, and the failure read "mori-update was not
+    left in /var/cache/apt/archives by the download" - true, and useless, because it
+    named neither the cause nor the remedy. Refresh once when apt would not install
+    the version the index offers, then name both versions.
+    """
+    stale = [name for name in names if apt_candidate(name) != expected[name]['version']]
+    if not stale:
+        return
+    print("Refreshing apt's lists, which do not yet offer: %s" % ', '.join(stale))
+    result = System(config).apt('update')
+    if result.returncode != 0:
+        raise Blocked('apt-get update failed, so apt cannot be told what the archive '
+                      'offers: %s' % result.stdout.strip()[-400:])
+    still = [name for name in stale if apt_candidate(name) != expected[name]['version']]
+    if still:
+        raise Blocked('%s: the signed index offers %s but apt offers %s. '
+                      'Nothing was installed.'
+                      % (', '.join(still),
+                         ', '.join(expected[name]['version'] for name in still),
+                         ', '.join(apt_candidate(name) or 'nothing' for name in still)))
+
+
 def plan_upgrade(config, sources=None):
     """(metadata, pending, notes) for the first source that verifies."""
     system = System(config)
@@ -946,6 +983,7 @@ def command_apply(config, args):
                              ', '.join(guarded)))
         expected = {row['package']: row for row in chosen}
         names = sorted({row['package'] for row in chosen})
+        ensure_apt_offers(config, names, expected)
         print('Downloading %d package(s) from %s' % (len(names), metadata.source.url))
         result = System(config).apt('install', '-y', '--no-install-recommends',
                                     '--download-only', *names)
