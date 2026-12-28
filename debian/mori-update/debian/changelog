@@ -1,3 +1,18 @@
+mori-update (5) UNRELEASED; urgency=medium
+
+  * A package whose files are on the machine counts as installed. On the
+    installed validation system dpkg refused a downgrade and left a desktop
+    package half-configured, and the updater reported that the archive offered
+    nothing while apt listed that same package upgradable: the installed set
+    was read from dpkg statuses containing "ii" only, so an unpacked,
+    half-configured or half-installed package was invisible and could not be
+    brought forward. The read now takes the dpkg states that mean the files are
+    there (installed, unpacked, half-configured, half-installed, held) and still
+    leaves out packages that are not on disk (removed with configuration left
+    behind, unknown). debian/ci/test-mori-update.sh step 14 covers both sides.
+
+ -- Mori OS <mori-os@noreply.local>  Mon, 28 Dec 2026 12:20:00 +0000
+
 mori-update (4) UNRELEASED; urgency=medium
 
   * The D-Bus activation unit is installed. A booted Mori system answered

@@ -516,6 +516,47 @@ refuses "an action polkit is never told about cannot be answered" \
         "sed -i '/id=\"org.mori.services.softwareupdate.install\"/d' usr/share/polkit-1/actions/org.mori.services.softwareupdate.policy" \
         "does not define"
 
+say "== step 14: a package that is on disk but unconfigured is still installed =="
+# Measured on the installed validation system: dpkg refused a downgrade and left a
+# desktop package half-configured, and the updater answered that the archive offered
+# nothing while apt listed that same package upgradable. The files are on the machine
+# at that version, so an update has to replace them; only a package that is not there
+# ('rc ', 'un ') may be ignored. The dpkg database is a fixture here, so this changes
+# the state and asks the same signed index the same question.
+sed -i 's/^Status: install ok installed$/Status: install ok unpacked/' \
+    "$root/var/lib/dpkg/status"
+# last_output holds the JSON the previous run printed; assert on it rather than
+# re-running, so the assertion is about the same answer that was graded.
+if expect_run 0 "check runs with the package unpacked" "${args[@]}" check --json; then
+  if python3 -c '
+import json, sys
+payload = json.loads(sys.argv[1])
+rows = [p for p in payload["pending"] if p["package"] == "mori-lab"]
+assert payload["status"] == "available", payload["status"]
+assert rows and rows[0]["from"] == "1" and rows[0]["to"] == "2", rows
+' "$last_output"; then
+    ok "an unpacked package is offered 1 -> 2, as apt offers it"
+  else
+    bad "the unpacked package was not in the pending set: $(head -c 200 <<<"$last_output")"
+  fi
+fi
+
+sed -i 's/^Status: install ok unpacked$/Status: deinstall config-files/' \
+    "$root/var/lib/dpkg/status"
+if expect_run 0 "check runs with the package removed but its configuration left behind" \
+        "${args[@]}" check --json; then
+  if python3 -c '
+import json, sys
+payload = json.loads(sys.argv[1])
+assert payload["status"] == "up-to-date", payload["status"]
+assert not [p for p in payload["pending"] if p["package"] == "mori-lab"], payload["pending"]
+' "$last_output"; then
+    ok "a package that is not on disk is not offered an update"
+  else
+    bad "an absent package was treated as installed: $(head -c 200 <<<"$last_output")"
+  fi
+fi
+
 say
 say "mori-update: $passed passed, $failed failed"
 say "scratch tree removed; nothing was installed on this system."

@@ -560,6 +560,21 @@ def decompress(data, name):
     return data
 
 
+def on_disk(status):
+    """What dpkg's status abbreviation says about the files on the machine.
+
+    'ii ' is installed, and 'iU ', 'iF ' and 'iH ' are unpacked,
+    half-configured and half-installed: in all four the version sitting on disk is
+    that version, so an update has to replace it. Measured on an installed system,
+    a rejected downgrade left a desktop package 'iU ' and this program reported
+    that the archive offered nothing while apt reported the same package
+    upgradable - the package was invisible here because only 'ii ' counted. A held
+    package ('hi ') is on disk too. 'rc ' (removed, configuration left behind) and
+    'un ' (unknown) are not, and stay out of the installed set.
+    """
+    return status[:1] in ('i', 'h') and status[1:2] in ('i', 'U', 'F', 'H')
+
+
 class System:
     """The installed set, and the apt commands that change it."""
 
@@ -578,7 +593,7 @@ class System:
         out = {}
         for line in result.stdout.splitlines():
             fields = line.split('\t')
-            if len(fields) != 3 or 'ii' not in fields[2]:
+            if len(fields) != 3 or not on_disk(fields[2]):
                 continue
             out[fields[0]] = fields[1]
         return out
