@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests the ISO's update wiring: the chroot hook that gives an installed system its Mori
-# apt source, and the checks iso/build.sh makes before it starts a build.
+# apt source, the hook that makes it identify as Mori OS, and the checks iso/build.sh makes
+# before it starts a build and after the medium exists.
 #
 # A live image cannot be built here to check this - it needs live-build, a network and an
 # hour of CPU - so both halves are driven against fixture trees and a stubbed live-build.
@@ -559,6 +560,134 @@ out="$(/bin/sh "$check" "$scratch/notaniso.iso" 2>&1)" || true
 grep -Eq "NOT VERIFIED|problem" <<<"$out" \
   && ok "a file that is not a readable medium is refused instead of approved" \
   || bad "a non-image reached a verdict: $(head -c 200 <<<"$out" | tr '\n' ' ')"
+say "== step 4: what the image says the system is =="
+# live-build's bootstrap copies Debian's /usr/lib/os-release to /etc/os-release and stamps it,
+# before mori-release exists; mori-release then diverts /usr/lib/os-release to its own content and
+# the copy under /etc goes on shadowing it. 0150-mori-os-release.hook.chroot rewrites that copy.
+rel_hook="$tree/iso/config/hooks/normal/0150-mori-os-release.hook.chroot"
+if [[ -x $rel_hook ]]; then ok "the os-release hook is executable"; else bad "the os-release hook is missing or not executable"; fi
+sh -n "$rel_hook" || bad "the os-release hook does not parse as /bin/sh"
+
+# A fixture chroot as live-build leaves it after bootstrap and after mori-release is installed.
+rel_fixture() { # rel_fixture <name> <lib content|debian|missing> [etc kind]
+  local root="$scratch/rel-$1" lib=$2 etc=${3:-livebuild}
+  mkdir -p "$root/usr/lib" "$root/etc"
+  case "$lib" in
+    mori) cat > "$root/usr/lib/os-release" <<'EOF'
+PRETTY_NAME="Mori OS 1.1 (trixie)"
+NAME="Mori OS"
+VERSION_ID="1.1"
+VERSION="1.1 (trixie)"
+VERSION_CODENAME=trixie
+ID=mori
+ID_LIKE=debian
+EOF
+    ;;
+    debian) cat > "$root/usr/lib/os-release" <<'EOF'
+PRETTY_NAME="Debian GNU/Linux 13 (trixie)"
+NAME="Debian GNU/Linux"
+VERSION_ID="13"
+ID=debian
+EOF
+    ;;
+    *) : ;;
+  esac
+  case "$etc" in
+    livebuild) cat > "$root/etc/os-release" <<'EOF'
+PRETTY_NAME="Debian GNU/Linux 13 (trixie)"
+NAME="Debian GNU/Linux"
+VERSION_ID="13"
+ID=debian
+IMAGE_ID=live
+BUILD_ID=20261228T080000Z
+EOF
+    ;;
+    symlink) ln -s ../usr/lib/os-release "$root/etc/os-release" ;;
+    none) : ;;
+  esac
+  printf '%s\n' "$root"
+}
+
+r="$(rel_fixture good mori)"
+if out="$(MORI_ROOT="$r" sh "$rel_hook" 2>&1)"; then
+  if [[ -f "$r/etc/os-release" && ! -L "$r/etc/os-release" ]] && grep -q '^ID=mori$' "$r/etc/os-release" \
+     && ! grep -qE '^(PRETTY_NAME|NAME)="Debian' "$r/etc/os-release"; then
+    ok "the copy live-build wrote is rewritten to the diverted Mori identity"
+  else
+    bad "the hook reported success but /etc/os-release is still not Mori: $(head -c 160 "$r/etc/os-release")"
+  fi
+  if grep -q '^IMAGE_ID=live$' "$r/etc/os-release" && grep -q '^BUILD_ID=20261228T080000Z$' "$r/etc/os-release"; then
+    ok "live-build's own stamp for the medium survives the rewrite"
+  else
+    bad "the rewrite lost the IMAGE_ID/BUILD_ID live-build wrote: $(tr '\n' ' ' < "$r/etc/os-release")"
+  fi
+  if grep -q "pretty:" <<<"$out"; then
+    ok "the hook prints the identity it wrote"
+  else
+    bad "the hook said nothing about the identity: $(head -c 160 <<<"$out" | tr '\n' ' ')"
+  fi
+  if [[ ! -e "$r/etc/os-release.mori-tmp" ]]; then
+    ok "no temporary file is left beside the real one"
+  else
+    bad "the hook left $r/etc/os-release.mori-tmp in the image"
+  fi
+else
+  bad "a chroot with the diverted Mori identity was refused: $(head -c 200 <<<"$out" | tr '\n' ' ')"
+fi
+
+# The same tree twice: a build that reruns its hooks must not grow a file or fail.
+if out="$(MORI_ROOT="$r" sh "$rel_hook" 2>&1)" && grep -q '^ID=mori$' "$r/etc/os-release"; then
+  ok "running the hook again on its own output is accepted"
+else
+  bad "the hook is not idempotent: $(head -c 160 <<<"$out" | tr '\n' ' ')"
+fi
+if [[ $(grep -c '^IMAGE_ID=' "$r/etc/os-release") == 1 ]]; then
+  ok "the stamp is not doubled by a second run"
+else
+  bad "a second run duplicated IMAGE_ID in /etc/os-release"
+fi
+
+# /usr/lib/os-release as a plain symlink: base-files' layout with nothing diverted.
+r="$(rel_fixture symlink mori symlink)"
+if out="$(MORI_ROOT="$r" sh "$rel_hook" 2>&1)" && grep -q '^ID=mori$' "$r/etc/os-release"; then
+  ok "a tree whose /etc/os-release is still a symlink ends up saying Mori too"
+else
+  bad "the symlink case failed: $(head -c 160 <<<"$out" | tr '\n' ' ')"
+fi
+[[ -f "$r/etc/os-release" ]] && say "     (written as a regular file, which is what keeps a base-files upgrade from putting Debian's back)"
+
+# The refusals, each for its own reason.
+r="$(rel_fixture nodebian debian)"
+out="$(MORI_ROOT="$r" sh "$rel_hook" 2>&1)" && status=0 || status=$?
+if (( status != 0 )) && grep -q "does not say ID=mori" <<<"$out"; then
+  ok "a /usr/lib/os-release that is still Debian is refused rather than copied"
+else
+  bad "Debian content was accepted (status $status): $(head -c 160 <<<"$out" | tr '\n' ' ')"
+fi
+r="$(rel_fixture nolib missing livebuild)"
+out="$(MORI_ROOT="$r" sh "$rel_hook" 2>&1)" && status=0 || status=$?
+if (( status != 0 )) && grep -q "mori-release" <<<"$out"; then
+  ok "a chroot with no /usr/lib/os-release at all is refused, naming the package"
+else
+  bad "the missing-file case got through (status $status): $(head -c 160 <<<"$out" | tr '\n' ' ')"
+fi
+r="$(rel_fixture noname mori)"
+printf '%s\n' 'ID=mori' > "$r/usr/lib/os-release"
+out="$(MORI_ROOT="$r" sh "$rel_hook" 2>&1)" && status=0 || status=$?
+if (( status != 0 )) && grep -q 'NAME="Mori OS"' <<<"$out"; then
+  ok "an os-release with ID but no product name is refused by name"
+else
+  bad "an unnamed Mori os-release was accepted (status $status): $(head -c 160 <<<"$out" | tr '\n' ' ')"
+fi
+# A tree with no /etc/os-release at all is not a failure: the hook is what creates it.
+r="$(rel_fixture noetc mori none)"
+out="$(MORI_ROOT="$r" sh "$rel_hook" 2>&1)" && status=0 || status=$?
+if (( status == 0 )) && grep -q '^ID=mori$' "$r/etc/os-release"; then
+  ok "a chroot with no /etc/os-release gets one that says Mori"
+else
+  bad "the no-/etc case failed (status $status): $(head -c 160 <<<"$out" | tr '\n' ' ')"
+fi
+
 say
 say "iso archive wiring: $passed passed, $failed failed"
 (( failed == 0 )) || exit 1

@@ -1,0 +1,66 @@
+#!/bin/sh
+# Mori OS chroot hook: the image has to identify itself as Mori OS.
+#
+# live-build's bootstrap step (usr/lib/live/build/bootstrap_debootstrap) does this, before any Mori
+# package exists:
+#
+#     dpkg-divert --quiet --local --add --no-rename --divert /etc/os-release.debootstrap /etc/os-release
+#     rm -f chroot/etc/os-release
+#     cp chroot/usr/lib/os-release chroot/etc/os-release
+#     ... IMAGE_ID=live / BUILD_ID=... appended
+#
+# Debian's base-files ships /etc/os-release as a symlink to ../usr/lib/os-release, so the copy is of
+# the file Debian wrote. mori-release then diverts /usr/lib/os-release and puts Mori's own data there,
+# which is the right way to change identity without replacing a file another package owns - but the
+# copy under /etc stays behind, shadowing it. Everything that reads /etc/os-release first, which is
+# what os-release(5) says to do, reports Debian: an installed Mori OS whose own /etc says
+# "Debian GNU/Linux 13 (trixie)". Measured on a built image: /usr/lib/os-release said Mori OS 1.1 and
+# /etc/os-release said Debian, 326 bytes, stamped with IMAGE_ID and BUILD_ID.
+#
+# So this hook rewrites the file from the diverted Mori content and carries live-build's own stamp
+# across, rather than deleting it: the divert is --local and --no-rename, which is what keeps a later
+# base-files upgrade from putting Debian's file back, and a symlink would lose IMAGE_ID/BUILD_ID.
+#
+# MORI_ROOT points at another filesystem tree, as in 0140-mori-archive.hook.chroot, so
+# debian/ci/test-iso-archive.sh can drive each case against a fixture instead of a build.
+set -eu
+
+ROOT="${MORI_ROOT:-/}"
+LIB="$ROOT/usr/lib/os-release"
+ETC="$ROOT/etc/os-release"
+
+die() {
+    printf 'os-release hook: %s\n' "$*" >&2
+    exit 1
+}
+
+[ -s "$LIB" ] || die "$LIB is not in the image: mori-release installs it, and without it there is no Mori identity to write."
+grep -q '^ID=mori$' "$LIB" || die "$LIB does not say ID=mori, so this image would not be Mori OS whatever the hook wrote."
+grep -q '^NAME="Mori OS"' "$LIB" || die "$LIB has no NAME=\"Mori OS\" line."
+
+# live-build's stamp for this medium, taken before the file it wrote is replaced.
+meta=''
+if [ -f "$ETC" ]; then
+    meta="$(grep -E '^(IMAGE_ID|BUILD_ID|RELEASE_TYPE)=' "$ETC" 2>/dev/null || true)"
+fi
+
+tmp="$ETC.mori-tmp"
+cp "$LIB" "$tmp"
+if [ -n "$meta" ]; then
+    printf '%s\n' "$meta" >> "$tmp"
+fi
+mv -f "$tmp" "$ETC"
+chmod 644 "$ETC"
+
+# The point of the hook, checked rather than assumed.
+grep -q '^ID=mori$' "$ETC" || die "/etc/os-release still does not say ID=mori after the rewrite."
+if grep -qE '^(PRETTY_NAME|NAME)="Debian' "$ETC"; then
+    die "/etc/os-release still carries Debian's name after the rewrite."
+fi
+
+printf 'os-release hook: /etc/os-release now carries the diverted Mori identity\n'
+printf '  pretty:  %s\n' "$(sed -n 's/^PRETTY_NAME=//p' "$ETC" | head -1 | tr -d '"')"
+if [ -n "$meta" ]; then
+    printf '  stamp:   %s\n' "$(printf '%s' "$meta" | tr '\n' ' ')"
+fi
+exit 0
