@@ -104,8 +104,22 @@ jobs:
           docker run --rm \
             -v "$PWD:/work" \
             -w /work/packaging \
+            -e MORI_GATE_LOG_DIR=/work/packaging/out/gate-logs \
             debian:trixie \
             bash -euo pipefail /work/packaging/debian/ci/run-release-gates.sh
+
+      # Every gate's full output, pass or fail. The summary line says how many assertions
+      # ran; this says what they were. A run that deletes its own evidence is a run nobody
+      # can check afterwards, which is how the security-config failure came back as twelve
+      # lines of "ok" and an exit status.
+      - name: Keep the gate logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gate-logs
+          path: packaging/out/gate-logs/
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Keep the artifacts the archive gates published
         if: always()
