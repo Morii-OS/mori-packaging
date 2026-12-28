@@ -1,3 +1,61 @@
+mori-update (7) UNRELEASED; urgency=medium
+
+  * The signed index now carries a Mori release identity, and status, check and
+    verify read it. debian/publish.sh stamps Mori-Version, Mori-Release-Name,
+    Mori-Channel, Mori-Release-Notes and Mori-Release-Date into
+    dists/<suite>/Release from debian/release-info before signing, so what an
+    installed system reports as "the available release" is a value inside a
+    signature it already verified rather than a string the Settings application
+    was compiled with. A notes URL that is not a Mori release page is dropped at
+    publish time and, if it reaches a reader some other way, refused there too and
+    named as rejected: an index cannot hand a desktop a link to open.
+    debian/ci/test-mori-update.sh steps 16 and 17 cover both, the second by
+    re-signing an index that points elsewhere with the real archive key.
+
+  * Pending rows carry their description and, when Mori flagged the package, the
+    security reason. debian/security-flags names the published versions that close
+    a finding; publish.sh writes XB-Mori-Security into the index for them and
+    aborts if a flag names a version the index does not publish, so a claim cannot
+    rot into an assertion about a build nobody is shipping. status prints the
+    reason next to the package, and the D-Bus interface publishes it.
+
+  * A package the database says ought to be installed and is not is detected,
+    reported, and is a reason not to install. Measured on the installed validation
+    system: dpkg refused a downgrade and left a desktop package half-configured
+    while apt listed it upgradable. status now lists it and says what to run;
+    apply refuses before asking apt for anything when the set it was about to
+    install is itself broken, and names the repair. Read from dpkg's own status
+    triple rather than from the prose of dpkg --audit, which follows the locale and
+    reports every package of a copied database as missing its admin files.
+
+  * An interrupted apply is recorded as interrupted and says how to get out. Ctrl-C
+    during the download leaves the installed system untouched, clears apt's partial
+    fragments, and records the stage; during the install the record carries what
+    dpkg then reports as unconfigured. The guidance separates repairing the package
+    set - apt-get -f install, or mori-update rollback to the retained files - from
+    restoring a whole previous system, which this layout cannot do and which no
+    message here claims. rollback refuses to "undo" a run that installed nothing.
+
+  * An unreadable package database is an error, not an empty system. dpkg-query
+    writes its complaint to stderr and exits 2; the read merged stderr into stdout,
+    saw text that was not a record, and returned nothing installed - which means no
+    pending update, which means exit 0 and a desktop saying the system is up to
+    date. A refusal to read now fails, and status reports it as broken_unknown
+    rather than as "nothing broken".
+
+  * Installed versions ahead of the archive are reported instead of passing as
+    "nothing to do", because Mori does not downgrade and a person cannot tell an
+    empty archive, an unreachable one and an out-of-date one apart otherwise.
+
+  * debian/build.sh builds native packages at all. mori-archive-keyring keeps its
+    payload in keyring/ and etc/ beside debian/, and the native path copied only
+    debian/ into the build tree, so dh_install failed with "missing files,
+    aborting" and the package could not be built from a clean checkout. It now
+    copies the project directory and takes debian/ from the packaging repository,
+    which is what the quilt path already did.
+
+ -- Mori OS <mori-os@noreply.local>  Mon, 28 Dec 2026 17:20:00 +0000
+
 mori-update (6) UNRELEASED; urgency=medium
 
   * apply refreshes apt's lists when they disagree with the signed index. On the

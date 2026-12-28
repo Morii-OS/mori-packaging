@@ -110,7 +110,9 @@ def main():
     for member in ('State', 'Pending', 'Phase', 'Progress', 'CanCancel', 'Error', 'LastCheck',
                    'Archive', 'Suite', 'Architecture', 'Fingerprint', 'Signer', 'KeyExpires',
                    'Bytes', 'Product', 'Version', 'UpdaterVersion', 'IndexSha256',
-                   'RestartNeeded', 'Automatic', 'History', 'Recovery'):
+                   'RestartNeeded', 'Automatic', 'History', 'Recovery',
+                   'Release', 'PendingDetails', 'SecurityCount', 'Behind', 'Broken',
+                   'BrokenUnknown'):
         # Attribute order is the bus's business, not ours: GDBus writes type before
         # name and dasbus writes it the other way round.
         check(re.search(r'<property[^>]*\bname="%s"' % member, xml) is not None,
@@ -153,6 +155,30 @@ def read_only(proxy, properties):
           'each row carries the installed version and the version offered')
     check([int(row[3]) for row in proxy.Pending] == [row['size'] for row in base['pending']],
           'each row carries the download size')
+    # The page has to name the release, not only count packages, and say which rows are
+    # security fixes. Both come off the bus rather than out of the application.
+    release = dict(proxy.Release)
+    check(release.get('version') == '1.2.0', 'the signed index names the available release')
+    check(release.get('name') == 'Mori OS 1.2.0 Validation', 'and gives it a human name')
+    check(release.get('notes', '').startswith(
+        'https://github.com/Morii-OS/mori-os/releases/tag/'),
+          'the release notes link is Mori\'s own release page')
+    check(release.get('channel') == 'nightly', 'the channel the page describes is the index\'s')
+    details = [row for row in proxy.PendingDetails]
+    check([row[0] for row in details] == [row['package'] for row in base['pending']],
+          'the detailed rows are the same packages in the same order')
+    check([row[3] for row in details] == [row['summary'] for row in base['pending']],
+          'each row carries its one-line description')
+    check([bool(row[4]) for row in details] == [row['security'] for row in base['pending']],
+          'each row says whether Mori flagged it as a security fix')
+    check([row[5] for row in details] == [row['security_note'] for row in base['pending']],
+          'a security row carries the reason, and a plain row carries nothing')
+    check(int(proxy.SecurityCount) == base['security'],
+          'the security count the page shows is the updater\'s')
+    check([row[0] for row in proxy.Behind] == [row['package'] for row in base['behind']],
+          'packages installed ahead of the archive are listed rather than hidden')
+    check(proxy.Broken == [], 'a consistent package database reports nothing broken')
+    check(proxy.BrokenUnknown == '', 'and says no reason, because there was none')
     check(int(proxy.Bytes) == base['bytes'], 'the total is the sum of the pending sizes')
     check(proxy.Archive == base['archive'] and proxy.Suite == base['suite']
           and proxy.Architecture == base['architecture'],
@@ -192,6 +218,41 @@ def read_only(proxy, properties):
     proxy.Refresh()
     check(proxy.State == 'error', 'a blocked check is reported as an error, not as up to date')
     check(says('not signed', proxy.Error), 'the updater\'s own reason reaches the page')
+
+    # The 1.1 updater writes a status file with none of these keys, and the 1.2 service
+    # has to read it without inventing anything: an installed system gets its updates
+    # from the archive before it ever gets a new updater, so this order is normal.
+    legacy = {key: value for key, value in base.items()
+              if key not in ('release', 'security', 'behind', 'broken', 'broken_unknown')}
+    legacy['pending'] = [{'package': row['package'], 'from': row['from'],
+                          'to': row['to'], 'size': row['size']}
+                         for row in base['pending']]
+    write_status(legacy)
+    proxy.Refresh()
+    time.sleep(0.4)
+    proxy.Refresh()
+    check(dict(proxy.Release) == {}, 'an index that named no release shows no release')
+    check(int(proxy.SecurityCount) == 0 and proxy.Behind == [],
+          'and no security count or behind set is claimed for it')
+    check(all(not row[3] and not row[4] and not row[5] for row in proxy.PendingDetails),
+          'the detail rows are present but empty rather than wrong')
+    check([row[0] for row in proxy.PendingDetails] == [row[0] for row in proxy.Pending],
+          'and they still name the same packages as the original Pending property')
+
+    # A database that is not consistent is shown as it is, including the case where the
+    # updater could not ask at all - "nothing broken" and "unknown" are different answers.
+    write_status(dict(base, broken=['mori-desktop'], broken_unknown=''))
+    proxy.Refresh()
+    time.sleep(0.4)
+    proxy.Refresh()
+    check(list(proxy.Broken) == ['mori-desktop'],
+          'a half-configured package reaches the page as the name dpkg gave')
+    write_status(dict(base, broken=[], broken_unknown='dpkg-query could not read /var/lib/dpkg'))
+    proxy.Refresh()
+    time.sleep(0.4)
+    proxy.Refresh()
+    check(proxy.Broken == [] and says('could not read', proxy.BrokenUnknown),
+          'an unreadable database is reported as unknown, not as clean')
     write_status(base)
     proxy.Refresh()
     time.sleep(0.4)

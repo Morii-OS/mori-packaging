@@ -138,12 +138,35 @@ say "== step 0: build a Mori archive =="
 export GNUPGHOME="$keyring_dir"
 make_deb 1 "$scratch/out-1"
 make_deb 2 "$scratch/out-2"
+# The release identity and the security flags are Mori's, staged in files the publish
+# step reads. Both have to reach the updater through the signature, so the fixture
+# publishes with them rather than letting the code be tested against an index that has
+# never carried either.
+cat > "$scratch/release-info" <<EOF
+suite: $suite
+version: 1.2.0
+name: Mori OS 1.2.0 Validation
+channel: nightly
+notes: https://github.com/Morii-OS/mori-os/releases/tag/morios-1.2.0
+date: 2026-12-28
+EOF
+cat > "$scratch/security-flags" <<EOF
+# The fixture's newer version is flagged as a security fix, the way a release would
+# flag a package that closes a named finding.
+mori-lab 2 CVE-2026-0002 fixture security fix
+EOF
 publish_log="$scratch/publish.log"
-if ! bash "$tree/debian/publish.sh" --sign "$suite" "$scratch/repo" \
+if ! bash "$tree/debian/publish.sh" --sign \
+        --release-info "$scratch/release-info" \
+        --security-flags "$scratch/security-flags" \
+        "$suite" "$scratch/repo" \
         "$scratch/out-1" "$scratch/out-2" > "$publish_log" 2>&1; then
   say "publish.sh failed"; cat "$publish_log"; exit 1
 fi
 ok "the archive was published and signed"
+grep -q '^Mori-Version: 1.2.0$' "$scratch/repo/dists/$suite/Release" \
+  && ok "the unsigned Release carries the staged version" \
+  || bad "publish.sh stamped no release identity into $suite"
 
 inrelease="$scratch/repo/dists/$suite/InRelease"
 packages="$scratch/repo/dists/$suite/main/binary-amd64/Packages.xz"
@@ -541,7 +564,7 @@ assert rows and rows[0]["from"] == "1" and rows[0]["to"] == "2", rows
   fi
 fi
 
-sed -i 's/^Status: install ok unpacked$/Status: deinstall config-files/' \
+sed -i 's/^Status: install ok unpacked$/Status: deinstall ok config-files/' \
     "$root/var/lib/dpkg/status"
 if expect_run 0 "check runs with the package removed but its configuration left behind" \
         "${args[@]}" check --json; then
@@ -556,6 +579,31 @@ assert not [p for p in payload["pending"] if p["package"] == "mori-lab"], payloa
     bad "an absent package was treated as installed: $(head -c 200 <<<"$last_output")"
   fi
 fi
+
+# A database dpkg refuses to read must not answer "up to date". The failure was here
+# once: run() merges stderr into stdout, so a refusal looked like output, the record
+# count came out zero, and zero installed packages means nothing pending means the
+# updater exits 0. Two words in the Status triple is enough to cause it.
+sed -i 's/^Status: deinstall ok config-files$/Status: deinstall config-files/' \
+    "$root/var/lib/dpkg/status"
+if expect_run 2 "an unreadable package database is an error, not an empty system" \
+        "${args[@]}" check --json; then
+  expect_says "the error names dpkg's own complaint" "could not read|parsing file"
+  if python3 -c '
+import json, sys
+payload = json.loads(sys.argv[1])
+assert payload["status"] == "error", payload["status"]
+assert payload["archive"] == "", payload
+' "$last_output"; then
+    ok "the answer is an error with no archive claimed, not up-to-date"
+  else
+    bad "an unreadable database answered as though the system were known: $(head -c 200 <<<"$last_output")"
+  fi
+fi
+sed -i 's/^Status: deinstall config-files$/Status: install ok installed/' \
+    "$root/var/lib/dpkg/status"
+expect_run 0 "the same archive reads again once the database is well-formed" \
+        "${args[@]}" check --json
 
 say "== step 15: apply makes apt's lists agree with the signed index =="
 # Measured on the installed system: the archive gained a version while apt's lists still
@@ -704,6 +752,361 @@ except module.Blocked as error:
     assert 'apt-get update failed' in str(error), error
 else:
     raise AssertionError('a failing apt-get update was accepted')
+PYTHON
+
+say "== step 16: the release identity and the security flag reach a reader =="
+# The page and the command line both have to say which Mori release the archive is,
+# which of the pending packages close a finding, and what is installed ahead of the
+# archive. All three come out of the signed index published in step 0, so this is the
+# question "did the signature carry it through to a person", not "can the code parse a
+# fixture the test wrote".
+if expect_run 0 "check reads the release identity out of the signed index" \
+        "${args[@]}" check --json; then
+  if python3 -c '
+import json, sys
+payload = json.loads(sys.argv[1])
+release = payload["release"]
+assert release["version"] == "1.2.0", release
+assert release["name"] == "Mori OS 1.2.0 Validation", release
+assert release["channel"] == "nightly", release
+assert release["notes"] == ("https://github.com/Morii-OS/mori-os/releases/tag/"
+                            "morios-1.2.0"), release
+assert "notes_rejected" not in release, release
+rows = [p for p in payload["pending"] if p["package"] == "mori-lab"]
+assert rows and rows[0]["security"] is True, rows
+assert rows[0]["security_note"].startswith("CVE-2026-0002"), rows
+assert rows[0]["summary"] == "Mori updater test fixture", rows
+assert payload["security"] == 1, payload["security"]
+assert payload["broken"] == [], payload["broken"]
+assert payload["behind"] == [], payload["behind"]
+' "$last_output"; then
+    ok "version, name, channel, notes, the CVE reason and the summary all arrive"
+  else
+    bad "the release or security fields did not arrive: $(head -c 300 <<<"$last_output")"
+  fi
+fi
+expect_run 0 "verify names the release it verified" "${args[@]}" verify
+expect_says "verify prints the staged version" "release +1\.2\.0"
+expect_run 0 "status prints the pending summary line" "${args[@]}" status
+printf '%s\n' "$last_output" | sed -n '/security/,+2p'
+expect_says "status shows the security line with its reason" "security.*CVE-2026-0002"
+
+# Installed ahead of the archive: not an update, and the updater has to say so rather
+# than answer "nothing to do" about a system it cannot downgrade.
+sed -i 's/^Version: 1$/Version: 3/' "$root/var/lib/dpkg/status"
+if expect_run 0 "a system ahead of the archive still reads as up to date" \
+        "${args[@]}" check --json; then
+  if python3 -c '
+import json, sys
+payload = json.loads(sys.argv[1])
+assert payload["status"] == "up-to-date", payload["status"]
+assert not payload["pending"], payload["pending"]
+behind = payload["behind"]
+assert [b["package"] for b in behind] == ["mori-lab"], behind
+assert behind[0]["installed"] == "3" and behind[0]["archive"] == "2", behind
+assert any("does not downgrade" in n for n in payload["notes"]), payload["notes"]
+' "$last_output"; then
+    ok "the behind set names mori-lab 3 installed against 2 published"
+  else
+    bad "being ahead of the archive was not reported: $(head -c 300 <<<"$last_output")"
+  fi
+fi
+sed -i 's/^Version: 3$/Version: 1/' "$root/var/lib/dpkg/status"
+
+# Half-configured: dpkg's own status triple, which is what an apt run then acts on. The
+# refusal itself - apply must not go near apt in that state - is step 18, because nothing
+# in this script is allowed to run apt against the machine it runs on.
+sed -i 's/^Status: install ok installed$/Status: install ok half-configured/' \
+    "$root/var/lib/dpkg/status"
+if expect_run 0 "a half-configured package is still offered its update" \
+        "${args[@]}" check --json; then
+  if python3 -c '
+import json, sys
+payload = json.loads(sys.argv[1])
+assert payload["broken"] == ["mori-lab"], payload["broken"]
+assert any("apt-get -f install" in n for n in payload["notes"]), payload["notes"]
+assert any("not fully configured" in n for n in payload["notes"]), payload["notes"]
+' "$last_output"; then
+    ok "the broken set names it and the note says how to repair"
+  else
+    bad "the half-configured package was not detected: $(head -c 300 <<<"$last_output")"
+  fi
+fi
+expect_run 0 "status prints the broken list to a person, not only to JSON" \
+        "${args[@]}" status
+expect_says "the printed state names the broken package" "broken: +mori-lab"
+expect_says "and tells the reader how to repair it" "apt-get -f install"
+sed -i 's/^Status: install ok half-configured$/Status: install ok installed/' \
+    "$root/var/lib/dpkg/status"
+expect_run 0 "check is clean again once dpkg considers it configured" \
+        "${args[@]}" check --json
+if python3 -c '
+import json, sys
+payload = json.loads(sys.argv[1])
+assert payload["broken"] == [], payload["broken"]
+assert not any("not fully configured" in n for n in payload["notes"]), payload["notes"]
+' "$last_output"; then
+    ok "the broken set and its note both go away with the repair"
+  else
+    bad "the broken set survived the repair: $(head -c 300 <<<"$last_output")"
+  fi
+
+say "== step 17: a signed index pointing elsewhere is not given out as a link =="
+# The notes field is the one value a desktop is asked to hand to a browser. Re-signing
+# an index with a foreign notes URL is what an older publisher, or a key used from a
+# machine that has been talked into something, would produce; the reader has to drop
+# the value instead of rendering it.
+cp -a "$scratch/repo" "$scratch/repo-notes"
+python3 - "$scratch/repo-notes/dists/$suite/Release" <<'PYTHON'
+import sys
+path = sys.argv[1]
+text = open(path).read().rstrip('\n')
+text = '\n'.join(line for line in text.splitlines()
+                 if not line.startswith('Mori-Release-Notes:'))
+open(path, 'w').write(text + '\nMori-Release-Notes: https://example.com/phishing/mori\n')
+PYTHON
+gpg --batch --yes --clearsign --output "$scratch/InRelease-notes" \
+    "$scratch/repo-notes/dists/$suite/Release"
+mv "$scratch/InRelease-notes" "$scratch/repo-notes/dists/$suite/InRelease"
+if gpg --batch --verify "$scratch/repo-notes/dists/$suite/InRelease" \
+      >"$scratch/verify-notes.log" 2>&1; then
+  ok "the rewritten index still verifies, which is the point of the test"
+else
+  bad "the fixture index this step needs is not a valid signature: $(head -c 200 "$scratch/verify-notes.log")"
+fi
+cat > "$root/etc/apt/sources.list.d/mori-notes.sources" <<EOF
+Types: deb
+URIs: file://$scratch/repo-notes
+Suites: $suite
+Components: main
+Architectures: amd64
+Signed-By: $root/usr/share/keyrings/mori-os-archive-keyring.gpg
+EOF
+notes_args=("${args[@]}" --set "sources=$root/etc/apt/sources.list.d/mori-notes.sources")
+if expect_run 0 "check runs against the index carrying the foreign notes URL" \
+        "${notes_args[@]}" check --json; then
+  if python3 -c '
+import json, sys
+payload = json.loads(sys.argv[1])
+release = payload["release"]
+assert "notes" not in release, release
+assert release["notes_rejected"] == "https://example.com/phishing/mori", release
+assert release["version"] == "1.2.0", release
+' "$last_output"; then
+    ok "the URL is dropped and named as rejected, while the version still shows"
+  else
+    bad "a foreign notes URL was passed through: $(head -c 300 <<<"$last_output")"
+  fi
+fi
+expect_run 0 "status refuses to print it as a link" "${notes_args[@]}" status
+expect_says "status says what was refused and why" "refused: https://example.com/phishing/mori"
+
+say "== step 18: an interrupted apply is recorded, and says how to get out =="
+# The apply paths below would run apt against this machine, so the stage functions are
+# driven with run() replaced and the record written into a scratch history. What is
+# asserted is the contract: nothing is asked of apt when dpkg says the set is broken, an
+# interrupt during the download says the system is untouched, an interrupt during the
+# install says what dpkg left behind and how to repair it, and neither message claims a
+# whole-system rollback that this program cannot perform.
+python3 - "$program" "$scratch" <<'PYTHON' && ok "apply refuses to install over a half-configured package, before touching apt" \
+  || bad "the broken-set guard or the interrupt records did not hold"
+import contextlib
+import importlib.machinery, importlib.util, json, os, sys, types
+
+loader = importlib.machinery.SourceFileLoader('m', sys.argv[1])
+spec = importlib.util.spec_from_loader('m', loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+root = sys.argv[2]
+for directory in ('hist', 'retain', 'archives/partial'):
+    os.makedirs(os.path.join(root, directory), exist_ok=True)
+open(os.path.join(root, 'archives', 'partial', 'mori-lab_2_amd64.deb.part'), 'w').write('x')
+
+calls = []
+
+
+class Done:
+    def __init__(self, out='', code=0):
+        self.stdout, self.returncode = out, code
+
+
+def fake_run(argv, env=None):
+    calls.append(list(argv))
+    if argv[:2] == ['apt-cache', 'policy']:
+        return Done('Candidate: 2\n')
+    return Done('')
+
+
+module.run = fake_run
+
+
+class Source:
+    url = 'file:///repo'
+    suite = 'trixie-nightly'
+
+
+class Meta:
+    source = Source()
+    signer = 'DEADBEEF'
+    packages_sha = 'A' * 64
+
+
+ROW = {'package': 'mori-lab', 'version': '2', 'installed': '1', 'size': 100,
+       'sha256': 'A' * 64, 'summary': 'fixture', 'security': True,
+       'security_note': 'CVE-2026-0002', 'architecture': 'amd64',
+       'filename': 'pool/main/m/mori-lab/mori-lab_2_amd64.deb'}
+module.plan_upgrade = lambda config: (Meta(), [dict(ROW)], {'mori-lab': '1'}, [])
+module.simulate = lambda config, full=False: ([], ['mori-lab'], [])
+module.protected_removals = lambda names, config: []
+module.ensure_apt_offers = lambda *args: None
+
+
+@contextlib.contextmanager
+def noop_lock(path):
+    yield None
+
+
+module.exclusive_lock = noop_lock
+config = module.Config(None, {
+    'history': os.path.join(root, 'hist', 'history.jsonl'),
+    'status_file': os.path.join(root, 'hist', 'status.json'),
+    'retain_dir': os.path.join(root, 'retain'),
+    'cache_archives': os.path.join(root, 'archives'),
+    'lock': os.path.join(root, 'hist', 'lock'),
+    'fingerprint_file': os.path.join(root, 'hist', 'fingerprint'),
+})
+args = types.SimpleNamespace(yes=True, only=None, full=False)
+
+# 1. Broken set intersects the chosen set: a refusal, and no apt call at all.
+module.broken_packages = lambda config: ['mori-lab']
+try:
+    module.command_apply(config, args)
+except module.Blocked as error:
+    assert 'Nothing was downloaded or installed' in str(error), error
+    assert 'apt-get -f install' in str(error), error
+else:
+    raise AssertionError('apply installed over a half-configured package')
+assert not [c for c in calls if c[0] == 'apt-get'], calls
+
+# 2. An interrupt while downloading leaves the system untouched, and says so.
+module.broken_packages = lambda config: []
+assert module.clear_partial(config) == 1, 'the partial fragment was not cleared'
+text = module.carry_apply_interrupt(config, 'download', 'D1', 'ts', Meta(),
+                                    {'mori-lab': ROW}, ['mori-lab'], [])
+assert 'Nothing was installed' in text, text
+assert 'Re-run "mori-update apply --yes"' in text, text
+records = [json.loads(line) for line in open(config['history'])]
+assert records[-1]['status'] == 'interrupted', records[-1]
+assert records[-1]['stage'] == 'download', records[-1]
+assert records[-1]['id'] == 'D1', records[-1]
+assert records[-1]['packages'][0]['to'] == '2', records[-1]
+try:
+    module.command_rollback(config, types.SimpleNamespace(yes=True, identifier='D1'))
+except module.Blocked as error:
+    assert 'installed nothing' in str(error), error
+else:
+    assert False, 'rollback offered to undo a run that changed nothing'
+
+# 3. An interrupt while installing names what dpkg left behind, and separates package
+#    recovery from anything the program cannot do.
+module.broken_packages = lambda config: ['mori-lab']
+text = module.carry_apply_interrupt(config, 'install', 'I1', 'ts', Meta(),
+                                    {'mori-lab': ROW}, ['mori-lab'], [])
+assert 'mori-lab' in text and 'apt-get -f install' in text, text
+assert 'mori-update rollback I1' in text, text
+assert 'packages only' in text, text
+records = [json.loads(line) for line in open(config['history'])]
+assert records[-1]['stage'] == 'install', records[-1]
+assert records[-1]['interrupted_broken'] == ['mori-lab'], records[-1]
+
+# 4. A clean interrupt still does not claim more than package recovery.
+module.broken_packages = lambda config: []
+text = module.carry_apply_interrupt(config, 'install', 'I2', 'ts', Meta(),
+                                    {'mori-lab': ROW}, ['mori-lab'], [])
+assert 'nothing left' in text and 'not the whole system state' in text, text
+PYTHON
+
+python3 - "$program" <<'PYTHON' && ok "an apply that fails records what dpkg left unconfigured" \
+  || bad "the failed-apply record did not carry the broken set"
+import contextlib
+import importlib.machinery, importlib.util, json, os, sys, tempfile, types
+
+loader = importlib.machinery.SourceFileLoader('m', sys.argv[1])
+spec = importlib.util.spec_from_loader('m', loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+
+
+class Done:
+    def __init__(self, out='', code=0):
+        self.stdout, self.returncode = out, code
+
+
+class Source:
+    url = 'file:///repo'
+    suite = 'trixie-nightly'
+
+
+class Meta:
+    source = Source()
+    signer = 'DEADBEEF'
+    packages_sha = 'A' * 64
+
+
+ROW = {'package': 'mori-lab', 'version': '2', 'installed': '1', 'size': 100,
+       'sha256': 'A' * 64, 'summary': 'fixture', 'security': True,
+       'security_note': 'CVE-2026-0002', 'architecture': 'amd64',
+       'filename': 'pool/main/m/mori-lab/mori-lab_2_amd64.deb'}
+module.plan_upgrade = lambda config: (Meta(), [dict(ROW)], {'mori-lab': '1'}, [])
+module.simulate = lambda config, full=False: ([], ['mori-lab'], [])
+module.protected_removals = lambda names, config: []
+module.ensure_apt_offers = lambda *args: None
+# The pre-flight question is answered "nothing is broken", the question asked after the
+# failed install is answered with a half-configured package: that is the difference
+# between a clean refusal and a run that left damage behind.
+states = [[], ['mori-lab']]
+module.broken_packages = lambda config: states.pop(0) if states else []
+module.retain = lambda *args: {}
+module.sha256_file = lambda path: ROW['sha256']
+
+root = tempfile.mkdtemp()
+os.makedirs(os.path.join(root, 'archives'), exist_ok=True)
+open(os.path.join(root, 'archives', 'mori-lab_2_amd64.deb'), 'w').write('deb')
+
+
+@contextlib.contextmanager
+def noop_lock(path):
+    yield None
+
+module.exclusive_lock = noop_lock
+
+
+def fake_run(argv, env=None):
+    if argv[:2] == ['apt-cache', 'policy']:
+        return Done('Candidate: 2\n')
+    if '--download-only' in argv:
+        return Done('Fetched 100 B in 1s (100 B/s)\n')
+    return Done('E: dpkg returned an error code (1)', 100)
+
+
+module.run = fake_run
+config = module.Config(None, {'history': os.path.join(root, 'history.jsonl'),
+                              'status_file': os.path.join(root, 'status.json'),
+                              'retain_dir': os.path.join(root, 'retain'),
+                              'cache_archives': os.path.join(root, 'archives'),
+                              'lock': os.path.join(root, 'lock'),
+                              'fingerprint_file': os.path.join(root, 'fingerprint')})
+try:
+    module.command_apply(config, types.SimpleNamespace(yes=True, only=None, full=False))
+except module.Failure as error:
+    assert 'apt-get -f install' in str(error), error
+    assert 'packages only' in str(error), error
+    assert 'left mori-lab not fully configured' in str(error), error
+else:
+    raise AssertionError('a failing apt install was reported as success')
+record = [json.loads(line) for line in open(config['history'])][-1]
+assert record['status'] == 'failed', record
+assert record['failed_broken'] == ['mori-lab'], record
 PYTHON
 
 say
