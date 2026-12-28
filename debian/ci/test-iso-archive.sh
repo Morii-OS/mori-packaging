@@ -157,6 +157,16 @@ else
   bad "matching multi-component stanzas were refused: $(run_hook "$root3" 'deb [signed-by=/usr/share/keyrings/mori-os-archive-keyring.gpg] https://downloads.example/debian trixie-nightly main contrib non-free' 2>&1 | head -c 160)"
 fi
 
+# iso/build.sh renders the build entry from whatever MORI_APT_LINE said, and debian/archive.sh
+# emits the short arch= spelling. Refusing it would fail a correct image, so it is accepted
+# here against the same shipped conffile, not against a second expectation.
+root4="$(fixture shortarch)"
+if run_hook "$root4" 'deb [arch=amd64] https://downloads.example/debian trixie-nightly main' >/dev/null; then
+  ok "the short arch=amd64 spelling iso/build.sh renders is accepted"
+else
+  bad "arch=amd64 was refused: $(run_hook "$root4" 'deb [arch=amd64] https://downloads.example/debian trixie-nightly main' 2>&1 | head -c 160)"
+fi
+
 say "== step 2: what the hook refuses =="
 # Each of these is a state a build could plausibly end up in. The point is not that the
 # hook exits non-zero - it is that it says the reason, because the person reading a red
@@ -178,6 +188,8 @@ expect_hook_fail "an unrecognized option is refused rather than dropped" "unhand
   'deb [check-valid-until=no] https://downloads.example/debian trixie-nightly main'
 expect_hook_fail "an arm64-restricted line is refused" "amd64" "$(fixture arm64)" \
   'deb [architectures=arm64 signed-by=/usr/share/keyrings/mori-os-archive-keyring.gpg] https://downloads.example/debian trixie-nightly main'
+expect_hook_fail "the short spelling of an arm64-restricted line is refused too" "amd64" \
+  "$(fixture shortarm64)" 'deb [arch=arm64] https://downloads.example/debian trixie-nightly main'
 expect_hook_fail "a line without the main component is refused" "component" "$(fixture nomain)" \
   'deb [signed-by=/usr/share/keyrings/mori-os-archive-keyring.gpg] https://downloads.example/debian trixie-nightly contrib'
 # The reason is pinned to "no suite" rather than either: with the parsing this line exercises,

@@ -77,14 +77,15 @@ printf ' %s ' " $components " | grep -q ' main ' || die "the Mori deb line has n
 # The options are carried over deliberately, one at a time. Anything unrecognized is a
 # failure rather than something dropped on the floor: an entry that quietly lost
 # check-valid-until or languages would look fine in the image and behave differently.
+# arch= is apt's short form of architectures=; one-line entries conventionally use the
+# short one, and debian/archive.sh emits it. Both say the same thing, so both are read
+# here; a third spelling is still refused rather than assumed.
 for option in $options; do
     case "$option" in
         signed-by=*) ;;
-        architectures=*)
-            case "$option" in
-                architectures=amd64) ;;
-                *) die "the Mori deb line restricts architectures to something other than amd64 ($option); Mori publishes amd64 only." ;;
-            esac
+        architectures=amd64|arch=amd64) ;;
+        architectures=*|arch=*)
+            die "the Mori deb line restricts architectures to something other than amd64 ($option); Mori publishes amd64 only."
             ;;
         trusted=yes|trusted=true)
             die "the Mori deb line carries $option, which makes the archive believed whatever its key. The archive is signed; the keyring is the authentication."
