@@ -187,8 +187,13 @@ say "== step 2: what the hook refuses =="
 # hook exits non-zero - it is that it says the reason, because the person reading a red
 # ISO job has only this line.
 r="$(fixture foreignsource)"
-printf 'deb https://download.cutefish.org/debian trixie-nightly main\n' \
-  > "$r/etc/apt/sources.list.d/cutefish.list"
+# The host and the file name stand for "some other project's archive" rather than naming
+# one, because debian/ci/identity-scan.sh forbids an archive endpoint Mori does not operate
+# from appearing in any file this repository reads, test fixtures included. The substitution
+# is faithful: the hook decides by what the source file is called - only debian.* and
+# mori-os.sources belong - so no URL is ever parsed here.
+printf 'deb https://downloads.example/debian trixie-nightly main\n' \
+  > "$r/etc/apt/sources.list.d/foreign.list"
 expect_hook_fail "another project's source shipped in the image is refused" "neither Debian" "$r"
 # The key is the worse half of the same mistake: a file in trusted.gpg.d authenticates every
 # source on the machine, so an image carrying it is not the signed-archive system the hook
