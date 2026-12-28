@@ -1,3 +1,15 @@
+cutefish-desktop (1.2.0) UNRELEASED; urgency=medium
+
+  [ Mori OS ]
+  * Mori OS 1.2.0. mori-desktop and mori-release move to 1.2.0 so the version a
+    running system reports out of /usr/lib/os-release - which is what Mori Settings
+    shows as "installed version" and what the updater compares against - is the
+    release the archive names, not the one the image was built from. debian/rules
+    takes the number from the changelog's upstream part, so this entry is the only
+    place the release version is written.
+
+ -- Mori OS <devel@morii-os.invalid>  Mon, 28 Dec 2026 17:25:00 +0000
+
 cutefish-desktop (1.1) UNRELEASED; urgency=medium
 
   [ Reion Wong ]
