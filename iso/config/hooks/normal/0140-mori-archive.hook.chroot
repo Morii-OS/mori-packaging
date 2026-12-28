@@ -153,6 +153,31 @@ fi
 rm -f "$BUILD_LIST"
 rm -f "$ROOT/etc/apt/trusted.gpg.d/mori.gpg"
 
+# Nothing else may reach the installed system as an apt source or as a key. A source that is
+# neither Debian's nor Mori's is somebody else's archive, and the packages it serves are
+# built, versioned and revoked by a project Mori does not answer for; a key in
+# /etc/apt/trusted.gpg.d authenticates *every* source on the machine, which is the same
+# mistake this hook exists to undo for Mori's own build key.
+#
+# It is not a hypothetical. A Mori image shipped /etc/apt/sources.list.d/cutefish.list and
+# /etc/apt/trusted.gpg.d/cutefish.key.asc, and seven desktop packages in it - including
+# cutefish-settings - came from that archive at versions Mori's own archive does not carry,
+# so the update path the image advertises had nothing to say about them.
+for entry in "$SOURCES_DIR"/*; do
+    [ -e "$entry" ] || continue
+    case "${entry##*/}" in
+        debian.sources|debian.list|mori-os.sources) ;;
+        *) die "the image carries ${entry##*/} in $SOURCES_DIR: an apt source that is neither Debian's nor Mori's. If it is only needed to build, name the file in iso/config/archives with a .chroot suffix; if Mori ships it, an installed system updates from an archive Mori does not operate." ;;
+    esac
+done
+for entry in "$ROOT/etc/apt/trusted.gpg.d"/*; do
+    [ -e "$entry" ] || continue
+    case "${entry##*/}" in
+        debian-archive-*) ;;
+        *) die "the image carries ${entry##*/} in /etc/apt/trusted.gpg.d, where a key authenticates every source on the system. Mori's archive is authenticated by $KEYRING_PATH, which mori-archive-keyring installs." ;;
+    esac
+done
+
 printf 'mori-archive hook: %s agrees with the build line\n' "$SYSTEM_LIST"
 printf '  archive:  %s\n' "$uri"
 printf '  suite:    %s (%s)\n' "$suite" "$components"

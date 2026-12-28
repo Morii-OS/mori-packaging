@@ -115,7 +115,15 @@ packages, and nothing in this repository points at it any more:
   fixed the URL. They are gone; a Mori archive needs its own host, key and
   `.sources`, and until it has them the metapackage adds none.
 - `iso/build.sh` renders its archive list from `MORI_APT_LINE`, refuses a line
-  naming upstream's host, and fails when the variable is unset.
+  naming upstream's host, and fails when the variable is unset. The image itself
+  no longer carries upstream's archive either: `iso/config/archives` held a
+  `cutefish.list` and its key without a `.chroot` suffix, so a built image shipped
+  `download.cutefish.org` as a source on every installed system and seven desktop
+  packages - `cutefish-settings` among them - were installed from there at versions
+  Mori's archive does not carry. Both files are gone, and
+  `iso/config/hooks/normal/0140-mori-archive.hook.chroot` now refuses any apt source
+  in the image that is not Debian's or Mori's, and any key in
+  `/etc/apt/trusted.gpg.d` that is not a Debian archive key.
 - `web/publish.sh` needs `MORI_DOWNLOAD_BASE` for the same reason, and
   `web/index.sh` prints that Mori publishes no repository unless
   `MORI_APT_LINE`, `MORI_FINGERPRINT` and `MORI_KEY_URL` are all set.

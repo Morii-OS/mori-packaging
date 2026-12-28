@@ -56,6 +56,12 @@ Components: main
 Architectures: amd64
 Signed-By: /usr/share/keyrings/mori-os-archive-keyring.gpg
 EOF
+  cat > "$root/etc/apt/sources.list.d/debian.sources" <<'EOF'
+Types: deb
+URIs: http://deb.debian.org/debian
+Suites: trixie
+Components: main
+EOF
   printf 'fake keyring\n' > "$root/usr/share/keyrings/mori-os-archive-keyring.gpg"
   cat > "$root/etc/mori-update/config.json" <<'EOF'
 {
@@ -146,6 +152,14 @@ else
   bad "the hook's report is not about verification: $(head -c 160 <<<"${out:-}")"
 fi
 
+# A build tree carries Debian's own source as well, and the guard below must not treat it as
+# foreign: refusing it would fail every real image.
+if [[ -e "$root/etc/apt/sources.list.d/debian.sources" ]]; then
+  ok "Debian's own source beside Mori's is left where apt put it"
+else
+  bad "the hook removed Debian's own source file"
+fi
+
 # More than one component, on both sides: the comparison has to be against the shipped file,
 # not against a value this test happens to expect, or a Mori archive that grows a second
 # component would be refused by the very check meant to allow it.
@@ -171,6 +185,16 @@ say "== step 2: what the hook refuses =="
 # Each of these is a state a build could plausibly end up in. The point is not that the
 # hook exits non-zero - it is that it says the reason, because the person reading a red
 # ISO job has only this line.
+r="$(fixture foreignsource)"
+printf 'deb https://download.cutefish.org/debian trixie-nightly main\n' \
+  > "$r/etc/apt/sources.list.d/cutefish.list"
+expect_hook_fail "another project's source shipped in the image is refused" "neither Debian" "$r"
+# The key is the worse half of the same mistake: a file in trusted.gpg.d authenticates every
+# source on the machine, so an image carrying it is not the signed-archive system the hook
+# just confirmed the sources describe.
+r="$(fixture foreignkey)"
+printf 'not debian\n' > "$r/etc/apt/trusted.gpg.d/cutefish.key.asc"
+expect_hook_fail "a non-Debian key left in the global trust store is refused" "trusted.gpg.d" "$r"
 r="$(fixture nolist)"; rm -f "$r/etc/apt/sources.list.d/mori.list"
 expect_hook_fail "no build source at all is refused" "no .*mori.list" "$r"
 r="$(fixture twolines)"
