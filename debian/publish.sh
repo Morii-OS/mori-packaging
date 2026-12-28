@@ -24,10 +24,19 @@ OUT="$PACKAGING/out/debian"
 
 SIGN=false
 ADD=()
+# Mori's own release metadata, staged in the packaging repository and stamped into
+# the signed index by this script. They are files rather than arguments so a publish
+# is reproducible from the commit that ran it, and so an installed system reads the
+# release name out of something it already verified instead of out of a build log it
+# has no way to check.
+RELEASE_INFO="${RELEASE_INFO:-$PACKAGING/debian/release-info}"
+SECURITY_FLAGS="${SECURITY_FLAGS:-$PACKAGING/debian/security-flags}"
 while [[ "${1:-}" == --* ]]; do
   case "$1" in
     --sign) SIGN=true ;;
     --add) ADD+=("$(cd "${2:?--add needs a directory}" && pwd)"); shift ;;
+    --release-info) RELEASE_INFO="$(cd "$(dirname "${2:?--release-info needs a file}")" && pwd)/$(basename "${2:?}")"; shift ;;
+    --security-flags) SECURITY_FLAGS="$(cd "$(dirname "${2:?--security-flags needs a file}")" && pwd)/$(basename "${2:?}")"; shift ;;
     *) echo "Error: unknown option $1" >&2; exit 1 ;;
   esac
   shift
@@ -86,6 +95,144 @@ for add in "${ADD[@]}"; do
   done
 done
 
+# stamp_security <index>: adds XB-Mori-Security to the stanzas debian/security-flags
+# names, before the index is compressed and before Release records its hash.
+#
+# The field is what lets a desktop say "3 of these are security fixes" from Mori's own
+# signed index rather than from a guess about package names. It is asserted here, at the
+# point where the release is made, because that is the moment somebody who knows is
+# present - and a flag naming a version that is not in this index aborts the publish
+# rather than sitting in the file, so the list cannot quietly rot into a claim about
+# packages nobody is shipping.
+stamp_security() {
+  local index="$1"
+  [[ -f "$SECURITY_FLAGS" ]] || return 0
+  awk -v flags="$SECURITY_FLAGS" -v indexname="$index" '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+    BEGIN {
+      nf = 0; bad = 0
+      while ((getline line < flags) > 0) {
+        line = trim(line)
+        if (line == "" || line ~ /^#/) continue
+        if (split(line, a, /[ \t]+/) < 3) {
+          printf "Error: %s names a flag with no reason: %s\n", flags, line > "/dev/stderr"
+          bad = 1; continue
+        }
+        reason = trim(substr(line, index2(line, a[1], a[2]) ))
+        nf++
+        key = a[1] SUBSEP a[2]
+        why[key] = reason
+        seen[key] = 0
+      }
+      close(flags)
+      if (bad) exit 1
+    }
+    # Position past the package name and the version, i.e. where the reason starts.
+    function index2(line, pkg, ver,   p) {
+      p = index(line, pkg); p = p + length(pkg)
+      p = index(substr(line, p), ver) + p - 1
+      return p + length(ver) + 1
+    }
+    function matches(flag, version) {
+      # Exact, on purpose. Mori versions carry a build stamp that only exists
+      # after the build, so a flag naming a whole stamped version is a claim about
+      # one artifact rather than about a number several builds share. A flag that
+      # matches nothing aborts the publish below; a prefix would silently match an
+      # older build still sitting in the pool and label it fixed.
+      return version == flag
+    }
+    /^[A-Za-z0-9][A-Za-z0-9.+-]*:/ {
+      split($0, kv, /:/)
+      field = kv[1]; value = trim(substr($0, length(field) + 2))
+      if (field == "Package") pkg = value
+      else if (field == "Version") ver = value
+      else if (field == "XB-Mori-Security") already = 1
+      print
+      next
+    }
+    /^$/ {
+      if (pkg != "" && ver != "") {
+        for (k in why) {
+          split(k, parts, SUBSEP)
+          if (parts[1] == pkg && matches(parts[2], ver)) {
+            # The package already states its own flag in its control record, which
+            # beats what the flags file claims: leave the shipped answer alone and
+            # count the claim as satisfied rather than duplicating the field.
+            seen[k] = seen[k] + 1
+            if (already != 1) printf "XB-Mori-Security: %s\n", why[k]
+          }
+        }
+      }
+      pkg = ""; ver = ""; already = 0
+      print
+      next
+    }
+    { print }
+    END {
+      missing = ""
+      for (k in why) if (seen[k] == 0) {
+        split(k, parts, SUBSEP)
+        missing = missing sprintf("       %s %s\n", parts[1], parts[2])
+      }
+      if (missing != "") {
+        printf "Error: %s flags packages this index does not publish:\n%s", flags, missing > "/dev/stderr"
+        printf "       A security flag has to name a version that is being shipped,\n" > "/dev/stderr"
+        printf "       or the signed index asserts something nobody can see.\n" > "/dev/stderr"
+        exit 1
+      }
+      if (nf > 0)
+        printf "==> %s: %d security flag(s) applied\n", indexname, nf > "/dev/stderr"
+    }
+  ' "$index" > "$index.flagged" || { rm -f "$index.flagged"; exit 1; }
+  mv "$index.flagged" "$index"
+}
+
+# stamp_release <release-file>: Mori's release identity, written into the index before
+# it is signed. apt-ftparchive emits only the fields it knows about (Origin, Label,
+# Suite, Codename, Version, Description, Architectures, Components, Date, NotAutomatic,
+# ButAutomaticUpgrades, Acquire-By-Hash), so the Mori- lines are appended here and end
+# up inside the signature exactly like the rest. apt ignores Release fields it does not
+# use; mori-update and the Settings page are the readers that do.
+stamp_release() {
+  local release="$1"
+  [[ -f "$RELEASE_INFO" ]] || return 0
+  local suite version name channel notes date
+  suite="$(sed -n 's/^suite:[[:space:]]*//p' "$RELEASE_INFO" | head -1)"
+  if [[ "$suite" != "$SUITE" ]]; then
+    echo "==> $RELEASE_INFO is staged for suite '${suite:-unset}', not $SUITE; no release identity stamped"
+    return 0
+  fi
+  version="$(sed -n 's/^version:[[:space:]]*//p' "$RELEASE_INFO" | head -1)"
+  name="$(sed -n 's/^name:[[:space:]]*//p' "$RELEASE_INFO" | head -1)"
+  channel="$(sed -n 's/^channel:[[:space:]]*//p' "$RELEASE_INFO" | head -1)"
+  notes="$(sed -n 's/^notes:[[:space:]]*//p' "$RELEASE_INFO" | head -1)"
+  date="$(sed -n 's/^date:[[:space:]]*//p' "$RELEASE_INFO" | head -1)"
+  if [[ -z "$version" ]]; then
+    echo "Error: $RELEASE_INFO is for $SUITE but names no version." >&2
+    exit 1
+  fi
+  # The notes URL is the one field an installed desktop is asked to open. Refusing a
+  # value that is not Mori's own release page here is cheaper than publishing a signed
+  # index whose link every client then has to drop on the floor.
+  if [[ -n "$notes" ]] &&
+     ! grep -Eq '^https://github\.com/Morii-OS/mori-os/releases/(tag|download)/[A-Za-z0-9._/-]+$' <<<"$notes"; then
+    echo "Error: $RELEASE_INFO has notes=$notes," >&2
+    echo "       which is not a Mori OS release page under https://github.com/Morii-OS/mori-os/releases/." >&2
+    exit 1
+  fi
+  local tmp="$release.moritmp"
+  {
+    cat "$release"
+    [[ -n "$version" ]] && printf 'Mori-Version: %s\n' "$version"
+    [[ -n "$name" ]] && printf 'Mori-Release-Name: %s\n' "$name"
+    [[ -n "$channel" ]] && printf 'Mori-Channel: %s\n' "$channel"
+    [[ -n "$notes" ]] && printf 'Mori-Release-Notes: %s\n' "$notes"
+    [[ -n "$date" ]] && printf 'Mori-Release-Date: %s\n' "$date"
+  } > "$tmp"
+  mv "$tmp" "$release"
+  echo "==> $SUITE release identity: $version${name:+ ($name)}${channel:+ via $channel}"
+}
+
 cd "$ROOT"
 ARCHITECTURES=()
 while read -r architecture; do
@@ -96,6 +243,7 @@ indexes=("$dists/main/source/Sources")
 for architecture in "${ARCHITECTURES[@]}"; do
   mkdir -p "$dists/main/binary-$architecture"
   apt-ftparchive --arch "$architecture" packages "$pool" > "$dists/main/binary-$architecture/Packages"
+  stamp_security "$dists/main/binary-$architecture/Packages"
   indexes+=("$dists/main/binary-$architecture/Packages")
 done
 apt-ftparchive sources "$pool" > "$dists/main/source/Sources"
@@ -114,6 +262,7 @@ apt-ftparchive \
   -o APT::FTPArchive::Release::Acquire-By-Hash=no \
   release "$dists" > "$ROOT/Release.tmp"
 mv "$ROOT/Release.tmp" "$dists/Release"
+stamp_release "$dists/Release"
 
 if [[ "$SIGN" == true ]]; then
   # Signing is asked for, so an archive that comes out unsigned is a failure of this

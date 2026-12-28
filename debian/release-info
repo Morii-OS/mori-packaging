@@ -1,0 +1,28 @@
+# Mori OS release identity, stamped by debian/publish.sh into the signed APT index
+# (dists/<suite>/Release, inside the InRelease signature) before it is signed.
+#
+#   suite:    the suite these values describe. A publish of any other suite leaves
+#             the index without Mori fields, which is correct: an identity that does
+#             not match the archive being read is worse than no identity.
+#   version:  what the updater and the desktop call this release. It is a Mori OS
+#             version, not a Debian one, and it is deliberately separate from every
+#             package version: the archive holds many versions, the release has one.
+#   name:     the human name shown next to the number.
+#   channel:   what kind of archive this is, so an installation can tell a nightly
+#             from a stable release without inferring it from the suite name.
+#   notes:    https://github.com/Morii-OS/mori-os/releases/tag/<tag>, published with
+#             the release. publish.sh refuses anything that is not a Mori release page
+#             under that path, and mori-update drops a value that does not match before
+#             a desktop is ever offered it as a link to click.
+#   date:     the date this release identity was made, YYYY-MM-DD.
+#
+# This is the only place these strings live, so what an installed system reports as
+# its available release is read out of an index signed by Mori's archive key rather
+# than compiled into the Settings application or fetched from a web page.
+
+suite: trixie-nightly
+version: 1.2.0
+name: Mori OS 1.2.0 Validation
+channel: nightly
+notes: https://github.com/Morii-OS/mori-os/releases/tag/morios-1.2.0
+date: 2026-12-28

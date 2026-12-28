@@ -1,0 +1,33 @@
+# Which published packages close a security finding, stamped by debian/publish.sh into
+# the signed index as XB-Mori-Security. It is what lets Mori Settings say "1 of these is
+# a security fix" from Mori's own signature rather than from a guess about package names.
+#
+# Format, one per line:
+#
+#   <binary package> <exact published version> <reason>
+#
+# The reason is what a person reading the update list needs: a CVE id when Debian's
+# tracker has one, otherwise the finding in Mori's own security record - Gate E's items
+# are named S-1, S-2 and S-3 in GATE-E-SECURITY-REMEDIATION.md in the mori-os repository.
+# Keep it to one line; it is displayed inside a table row.
+#
+# Rules publish.sh enforces, and why:
+#
+#   The version is the whole string from the index, because Mori's versions carry a
+#   build stamp that only exists after the build. A prefix would match an older build
+#   still sitting in the pool and label it fixed. Write this file after building, from
+#   the versions the build actually produced.
+#
+#   A flag naming a version this index does not publish aborts the publish. A claim
+#   about a package nobody is shipping is not a conservative mistake: it is a signed
+#   false statement, and the desktop will repeat it.
+#
+#   A package whose own control record already carries XB-Mori-Security keeps that
+#   value; the flags file cannot contradict the artifact, only cover the packages that
+#   do not speak for themselves.
+#
+# This file is empty of entries by design: an entry is added in the same release commit
+# that ships the version it names. mori-update 6, cutefish-installer and everything else
+# currently in trixie-nightly were published before this file existed, so they are not
+# flagged, and a system updating from 1.1 sees security counts only for what Mori has
+# asserted since.
