@@ -174,14 +174,18 @@ for entry in "$ROOT/etc/apt/trusted.gpg.d"/*; do
     name="${entry##*/}"
     case "$name" in
         debian-archive-*) ;;
-        # Mori's own build-time key. iso/build.sh writes the key next to the one-line source as
-        # config/archives/mori.key.chroot, and live-build drops a copy here named after that entry
-        # before it reads any index - the bootstrap cannot verify an archive with a signed-by=
-        # path that only mori-archive-keyring creates later. The copy is therefore this build's
-        # doing, not a third party's, and it goes: the installed system authenticates Mori's
-        # archive with the keyring package, and a key here would make Mori's key sign any source
-        # the machine ever gets.
-        mori.key.chroot.asc|mori.key.chroot.gpg|mori.key.binary.asc|mori.key.binary.gpg|mori.gpg|mori.asc)
+        # Mori's own build-time key. iso/build.sh writes config/archives/mori.key.chroot so the
+        # bootstrap can read a signed-by= archive whose keyring only mori-archive-keyring installs
+        # later, and live-build drops a copy here named after that entry. This hook must not delete
+        # it: live-build's own chroot_archives cleanup removes the file a minute later and dies if
+        # it is gone. Measured - a build with an rm here failed with
+        # "rm: cannot remove 'chroot/etc/apt/trusted.gpg.d/mori.key.chroot.asc': No such file or
+        # directory". So the file is named as live-build's, reported, and iso/build.sh asserts on
+        # the tree as the image was finally made from it.
+        mori.key.chroot.*|mori.key.binary.*)
+            printf 'mori-archive hook: %s is the build-time key for this archive; live-build removes it after this hook, and iso/build.sh checks that it did\n' "$name"
+            ;;
+        mori.gpg|mori.asc)
             rm -f "$entry"
             printf 'mori-archive hook: removed the build-time key %s from the global trust store\n' "$name"
             ;;

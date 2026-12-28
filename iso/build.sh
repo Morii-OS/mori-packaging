@@ -233,6 +233,34 @@ if [[ ! -f "$ISO" ]]; then
     exit 1
 fi
 
+# The image is squashfs'd from this chroot tree, so whatever the tree holds at this moment is what
+# an installed system inherits. 0140-mori-archive.hook.chroot checks the same thing mid-build and
+# cannot see what happens afterwards: its own run happens before live-build re-mounts and
+# deconfigures the archives it installed, and a key in /etc/apt/trusted.gpg.d authenticates every
+# source on the machine while a source here is an archive Mori neither builds nor signs nor revokes.
+#
+# This is the end-state half of that rule, and it is measured: an image shipped
+# /etc/apt/sources.list.d/cutefish.list and /etc/apt/trusted.gpg.d/cutefish.key.asc, and seven
+# desktop packages in it came from that archive at versions Mori's archive does not carry.
+for dir in chroot/etc/apt/trusted.gpg.d chroot/etc/apt/sources.list.d; do
+    [[ -d $dir ]] || continue
+    for entry in "$dir"/*; do
+        [[ -e $entry ]] || continue
+        case "${entry##*/}" in
+            debian-archive-*|debian.sources|debian.list|mori-os.sources) ;;
+            mori.key.*|mori.list*)
+                echo "==> [image] $entry is still in the tree the image was made from. live-build installs this file for the build and removes it when the chroot stage is deconfigured; it did not. An installed system would carry a key in its global trust store, or a source file that is not the conffile mori-archive-keyring owns." >&2
+                exit 1
+                ;;
+            *)
+                echo "==> [image] $entry is in the delivered image: an apt source or key that is neither Debian's nor Mori's. If it is only needed to build, name it in iso/config/archives with a .chroot suffix; if Mori ships it, an installed system updates from an archive Mori does not operate." >&2
+                exit 1
+                ;;
+        esac
+    done
+done
+echo "==> [image] the tree the image was made from carries Debian's apt files and Mori's keyring conffile, and nothing else"
+
 NAME="${1:-mori-debian-13-$ARCH}"
 mv "$ISO" "$NAME.iso"
 if [[ -f "live-image-$ARCH.packages" ]]; then

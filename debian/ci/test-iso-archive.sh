@@ -196,31 +196,38 @@ r="$(fixture foreignkey)"
 printf 'not debian\n' > "$r/etc/apt/trusted.gpg.d/cutefish.key.asc"
 expect_hook_fail "a non-Debian key left in the global trust store is refused" "trusted.gpg.d" "$r"
 # Mori's own build key is the opposite case: iso/build.sh puts it there on purpose so the
-# bootstrap can read a signed-by= archive before the keyring package exists, so the hook has to
-# take it back out, keep Debian's keys, and say so. A measured failure: the first build that
-# enforced the rule above died on exactly this file.
+# bootstrap can read a signed-by= archive before the keyring package exists, and live-build - not
+# this hook - takes it back out when the chroot stage is deconfigured. Deleting it here breaks that
+# cleanup; measured, a build died on "rm: cannot remove
+# 'chroot/etc/apt/trusted.gpg.d/mori.key.chroot.asc': No such file or directory". So the hook
+# leaves it, says whose it is, and iso/build.sh refuses the tree if it survives.
 r="$(fixture buildkey)"
 printf 'mori build key\n' > "$r/etc/apt/trusted.gpg.d/mori.key.chroot.asc"
 printf 'debian\n' > "$r/etc/apt/trusted.gpg.d/debian-archive-trixie-automatic.asc"
 if out="$(run_hook "$r")"; then
   if [[ -e "$r/etc/apt/trusted.gpg.d/mori.key.chroot.asc" ]]; then
-    bad "Mori's build key stayed in the global trust store"
+    ok "Mori's build key is left for live-build to remove rather than deleted under it"
   else
-    ok "Mori's build-time key is removed from the global trust store"
+    bad "the hook deleted live-build's own file, which makes its cleanup fail"
   fi
   if [[ -e "$r/etc/apt/trusted.gpg.d/debian-archive-trixie-automatic.asc" ]]; then
     ok "Debian's own key is left alone beside it"
   else
     bad "the hook deleted Debian's key"
   fi
-  if grep -q "removed the build-time key" <<<"$out"; then
-    ok "the removal is reported rather than done silently"
+  if grep -q "build-time key for this archive" <<<"$out"; then
+    ok "the hook names the build key instead of going quiet about it"
   else
-    bad "the hook removed the key without saying so: $(head -c 160 <<<"$out" | tr '\n' ' ')"
+    bad "the build key was not reported: $(head -c 160 <<<"$out" | tr '\n' ' ')"
   fi
 else
   bad "a chroot carrying Mori's own build key was refused: $(head -c 200 <<<"$out" | tr '\n' ' ')"
 fi
+# A key this build did not install is still refused beside a legitimate one.
+r="$(fixture buildkeyforeign)"
+printf 'mori build key\n' > "$r/etc/apt/trusted.gpg.d/mori.key.chroot.asc"
+printf 'not debian\n' > "$r/etc/apt/trusted.gpg.d/third-party.key.asc"
+expect_hook_fail "a third-party key is still refused beside Mori's build key" "trusted.gpg.d" "$r"
 r="$(fixture nolist)"; rm -f "$r/etc/apt/sources.list.d/mori.list"
 expect_hook_fail "no build source at all is refused" "no .*mori.list" "$r"
 r="$(fixture twolines)"
@@ -312,6 +319,11 @@ cat > "$stub/lb" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "lb $*" >> "$LB_LOG"
 if [[ "${1:-}" == build ]]; then
+  # A real chroot exists by the time the build finishes; LB_SEED lets a test say what is in it.
+  if [[ -n "${LB_SEED:-}" && -d $LB_SEED ]]; then
+    mkdir -p chroot/etc/apt
+    cp -a "$LB_SEED/." chroot/etc/apt/
+  fi
   arch="$(dpkg --print-architecture)"
   printf 'iso\n' > "live-image-$arch.hybrid.iso"
 fi
@@ -451,6 +463,53 @@ out="$(run_build restyled)" || true
 grep -q "^lb build$" "$scratch/restyled.log" \
   && ok "the template was restored and the build runs again" \
   || bad "the restored template no longer builds: $(head -c 200 <<<"$out" | tr '\n' ' ')"
+
+say "== step 3b: what the finished tree the image was made from may carry =="
+# The chroot tree is what gets squashfs'd, so build.sh looks at it after live-build has finished.
+# This is the half the chroot hook cannot do: it runs before live-build deconfigures the archives
+# entry it installed, so a file that survives the deconfiguration is invisible to it.
+MORI_APT_LINE="deb [signed-by=/usr/share/keyrings/mori-os-archive-keyring.gpg] https://downloads.example/debian trixie-nightly main"
+MORI_APT_KEY=""
+seed="$scratch/seed"; mkdir -p "$seed/trusted.gpg.d" "$seed/sources.list.d"
+printf 'debian\n' > "$seed/trusted.gpg.d/debian-archive-trixie-automatic.asc"
+printf 'Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie\nComponents: main\n' > "$seed/sources.list.d/debian.sources"
+printf 'Signed-By: /usr/share/keyrings/mori-os-archive-keyring.gpg\n' > "$seed/sources.list.d/mori-os.sources"
+rm -rf "$iso_copy/chroot"
+out="$(run_build cleanimage LB_SEED="$seed")" || true
+if grep -q "Debian.s apt files and Mori.s keyring conffile" <<<"$out"; then
+  ok "a finished tree carrying Debian's keys and Mori's conffile is accepted"
+else
+  bad "the clean tree was refused: $(head -c 200 <<<"$out" | tr '\n' ' ')"
+fi
+printf 'not debian\n' > "$seed/trusted.gpg.d/cutefish.key.asc"
+rm -rf "$iso_copy/chroot"
+out="$(run_build foreignkeyimage LB_SEED="$seed")" || true
+if grep -q "^lb build$" "$scratch/foreignkeyimage.log" \
+   && grep -Eqi "neither Debian's nor Mori's" <<<"$out" \
+   && [[ ! -f "$iso_copy/image-foreignkeyimage.iso" ]]; then
+  ok "a third-party key in the finished tree stops the image"
+else
+  bad "a foreign key in the finished tree got through: $(head -c 200 <<<"$out" | tr '\n' ' ')"
+fi
+rm -f "$seed/trusted.gpg.d/cutefish.key.asc"
+printf 'mori build key\n' > "$seed/trusted.gpg.d/mori.key.chroot.asc"
+rm -rf "$iso_copy/chroot"
+out="$(run_build buildkeyimage LB_SEED="$seed")" || true
+if grep -Eqi "live-build installs this file" <<<"$out" && [[ ! -f "$iso_copy/image-buildkeyimage.iso" ]]; then
+  ok "a build key live-build failed to remove stops the image"
+else
+  bad "the surviving build key got through: $(head -c 200 <<<"$out" | tr '\n' ' ')"
+fi
+rm -f "$seed/trusted.gpg.d/mori.key.chroot.asc"
+printf 'deb https://download.cutefish.org/debian trixie-nightly main\n' > "$seed/sources.list.d/cutefish.list"
+rm -rf "$iso_copy/chroot"
+out="$(run_build foreignsourceimage LB_SEED="$seed")" || true
+if grep -Eqi "neither Debian's nor Mori's" <<<"$out" && [[ ! -f "$iso_copy/image-foreignsourceimage.iso" ]]; then
+  ok "a third-party apt source in the finished tree stops the image"
+else
+  bad "a foreign source in the finished tree got through: $(head -c 200 <<<"$out" | tr '\n' ' ')"
+fi
+rm -rf "$iso_copy/chroot" "$seed"
 
 say
 say "iso archive wiring: $passed passed, $failed failed"
