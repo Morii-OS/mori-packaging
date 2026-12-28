@@ -215,7 +215,7 @@ if out="$(run_hook "$r")"; then
   else
     bad "the hook deleted Debian's key"
   fi
-  if grep -q "build-time key for this archive" <<<"$out"; then
+  if grep -q "is the build key for the Mori archive" <<<"$out"; then
     ok "the hook names the build key instead of going quiet about it"
   else
     bad "the build key was not reported: $(head -c 160 <<<"$out" | tr '\n' ' ')"
@@ -319,11 +319,6 @@ cat > "$stub/lb" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "lb $*" >> "$LB_LOG"
 if [[ "${1:-}" == build ]]; then
-  # A real chroot exists by the time the build finishes; LB_SEED lets a test say what is in it.
-  if [[ -n "${LB_SEED:-}" && -d $LB_SEED ]]; then
-    mkdir -p chroot/etc/apt
-    cp -a "$LB_SEED/." chroot/etc/apt/
-  fi
   arch="$(dpkg --print-architecture)"
   printf 'iso\n' > "live-image-$arch.hybrid.iso"
 fi
@@ -464,53 +459,106 @@ grep -q "^lb build$" "$scratch/restyled.log" \
   && ok "the template was restored and the build runs again" \
   || bad "the restored template no longer builds: $(head -c 200 <<<"$out" | tr '\n' ' ')"
 
-say "== step 3b: what the finished tree the image was made from may carry =="
-# The chroot tree is what gets squashfs'd, so build.sh looks at it after live-build has finished.
-# This is the half the chroot hook cannot do: it runs before live-build deconfigures the archives
-# entry it installed, so a file that survives the deconfiguration is invisible to it.
-MORI_APT_LINE="deb [signed-by=/usr/share/keyrings/mori-os-archive-keyring.gpg] https://downloads.example/debian trixie-nightly main"
-MORI_APT_KEY=""
-seed="$scratch/seed"; mkdir -p "$seed/trusted.gpg.d" "$seed/sources.list.d"
-printf 'debian\n' > "$seed/trusted.gpg.d/debian-archive-trixie-automatic.asc"
-printf 'Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie\nComponents: main\n' > "$seed/sources.list.d/debian.sources"
-printf 'Signed-By: /usr/share/keyrings/mori-os-archive-keyring.gpg\n' > "$seed/sources.list.d/mori-os.sources"
-rm -rf "$iso_copy/chroot"
-out="$(run_build cleanimage LB_SEED="$seed")" || true
-if grep -q "Debian.s apt files and Mori.s keyring conffile" <<<"$out"; then
-  ok "a finished tree carrying Debian's keys and Mori's conffile is accepted"
-else
-  bad "the clean tree was refused: $(head -c 200 <<<"$out" | tr '\n' ' ')"
-fi
-printf 'not debian\n' > "$seed/trusted.gpg.d/cutefish.key.asc"
-rm -rf "$iso_copy/chroot"
-out="$(run_build foreignkeyimage LB_SEED="$seed")" || true
-if grep -q "^lb build$" "$scratch/foreignkeyimage.log" \
-   && grep -Eqi "neither Debian's nor Mori's" <<<"$out" \
-   && [[ ! -f "$iso_copy/image-foreignkeyimage.iso" ]]; then
-  ok "a third-party key in the finished tree stops the image"
-else
-  bad "a foreign key in the finished tree got through: $(head -c 200 <<<"$out" | tr '\n' ' ')"
-fi
-rm -f "$seed/trusted.gpg.d/cutefish.key.asc"
-printf 'mori build key\n' > "$seed/trusted.gpg.d/mori.key.chroot.asc"
-rm -rf "$iso_copy/chroot"
-out="$(run_build buildkeyimage LB_SEED="$seed")" || true
-if grep -Eqi "live-build installs this file" <<<"$out" && [[ ! -f "$iso_copy/image-buildkeyimage.iso" ]]; then
-  ok "a build key live-build failed to remove stops the image"
-else
-  bad "the surviving build key got through: $(head -c 200 <<<"$out" | tr '\n' ' ')"
-fi
-rm -f "$seed/trusted.gpg.d/mori.key.chroot.asc"
-printf 'deb https://download.cutefish.org/debian trixie-nightly main\n' > "$seed/sources.list.d/cutefish.list"
-rm -rf "$iso_copy/chroot"
-out="$(run_build foreignsourceimage LB_SEED="$seed")" || true
-if grep -Eqi "neither Debian's nor Mori's" <<<"$out" && [[ ! -f "$iso_copy/image-foreignsourceimage.iso" ]]; then
-  ok "a third-party apt source in the finished tree stops the image"
-else
-  bad "a foreign source in the finished tree got through: $(head -c 200 <<<"$out" | tr '\n' ' ')"
-fi
-rm -rf "$iso_copy/chroot" "$seed"
+say "== step 3b: what the delivered image itself carries =="
+# iso/check-image-apt.sh reads the squashfs out of the medium, because the chroot tree at the end of a
+# build is not the image: live-build reinstalls its own archives entry after the root filesystem image
+# has been made. These cases run against listings, which is the same input the script derives from a
+# real image with xorriso and unsquashfs.
+check="$tree/iso/check-image-apt.sh"
+if [[ -x $check ]]; then ok "iso/check-image-apt.sh is executable"; else bad "iso/check-image-apt.sh is missing or not executable"; fi
+sh -n "$check" || bad "iso/check-image-apt.sh does not parse as /bin/sh"
 
+# mk_listing <name> [extra path...] writes a listing the way unsquashfs prints one - relative, no
+# leading squashfs-root - and echoes where it put it.
+mk_listing() {
+  local f="$scratch/$1.listing"
+  { printf '%s\n' bin/sh etc/hostname etc/apt/sources.list \
+      etc/apt/sources.list.d/debian.sources \
+      etc/apt/sources.list.d/mori-os.sources \
+      etc/apt/trusted.gpg.d/debian-archive-trixie-automatic.asc \
+      usr/share/keyrings/mori-os-archive-keyring.gpg \
+      usr/sbin/mori-update etc/mori-update/config.json \
+      usr/lib/systemd/system/mori-update-dbus.service
+    printf '%s\n' "${@:2}"; } > "$f"
+  printf '%s\n' "$f"
+}
+
+CHECK_STATUS=0
+run_check() { # run_check <listing>: sets out and CHECK_STATUS without tripping set -e
+  local status=0
+  out="$(sh "$check" "$scratch/whatever.iso" "$1" 2>&1)" || status=$?
+  CHECK_STATUS=$status
+}
+
+l="$(mk_listing good)"
+run_check "$l"
+if (( CHECK_STATUS == 0 )) && grep -q "nothing else" <<<"$out"; then
+  ok "an image carrying Debian keys, Mori's conffile, keyring and updater passes"
+else
+  bad "the clean image listing was refused (status $CHECK_STATUS): $(head -c 200 <<<"$out" | tr '\n' ' ')"
+fi
+
+for pair in "etc/apt/trusted.gpg.d/cutefish.key.asc|a third-party key in the global trust store stops the image" \
+            "etc/apt/trusted.gpg.d/mori.key.chroot.asc|the build-time Mori key left in the global trust store stops the image" \
+            "etc/apt/trusted.gpg.d/someone-else.gpg|any other key in the global trust store stops the image"; do
+  IFS='|' read -r path label <<<"$pair"
+  run_check "$(mk_listing badkey "$path")"
+  if (( CHECK_STATUS == 1 )) && grep -q "BAD   /$path" <<<"$out"; then
+    ok "$label"
+  else
+    bad "$label: status $CHECK_STATUS, said $(head -c 160 <<<"$out" | tr '\n' ' ')"
+  fi
+done
+
+for pair in "etc/apt/sources.list.d/cutefish.list|a third-party apt source in the image stops the build" \
+            "etc/apt/sources.list.d/mori.list|a build-time one-line source in the image stops the build" \
+            "etc/apt/sources.list.d/ppa.list|any other apt source in the image stops the build"; do
+  IFS='|' read -r path label <<<"$pair"
+  run_check "$(mk_listing badsrc "$path")"
+  if (( CHECK_STATUS == 1 )) && grep -q "BAD   /$path" <<<"$out"; then
+    ok "$label"
+  else
+    bad "$label: status $CHECK_STATUS, said $(head -c 160 <<<"$out" | tr '\n' ' ')"
+  fi
+done
+
+# A file the image is missing is as much a failure as a file it should not have, and the reason has to
+# name it: an image without the keyring has no authenticated archive, and one without the updater has
+# nothing to read it.
+all="$(mk_listing all)"
+for gone in usr/sbin/mori-update \
+            usr/share/keyrings/mori-os-archive-keyring.gpg \
+            etc/apt/sources.list.d/mori-os.sources \
+            etc/mori-update/config.json; do
+  grep -vxF "$gone" "$all" > "$scratch/minus.listing"
+  run_check "$scratch/minus.listing"
+  if (( CHECK_STATUS == 1 )) && grep -q "/$gone is not in the image" <<<"$out"; then
+    ok "an image without $gone is refused by name"
+  else
+    bad "an image without $gone got through: status $CHECK_STATUS, $(head -c 160 <<<"$out" | tr '\n' ' ')"
+  fi
+done
+
+# Empty input and an unreadable image must not read as a pass.
+: > "$scratch/empty.listing"
+run_check "$scratch/empty.listing"
+if (( CHECK_STATUS != 0 )); then
+  ok "an empty listing is not a pass"
+else
+  bad "an empty listing passed the image check"
+fi
+out="$(PATH="$scratch/no-such-bin" /bin/sh "$check" "$scratch/whatever.iso" 2>&1)" || true
+if grep -q "NOT VERIFIED" <<<"$out"; then
+  ok "a build that cannot read the image says NOT VERIFIED rather than ok"
+else
+  bad "the unreadable-image branch said: $(head -c 200 <<<"$out" | tr '\n' ' ')"
+fi
+# And a file that is not an image at all is not a pass either.
+printf 'not an iso\n' > "$scratch/notaniso.iso"
+out="$(/bin/sh "$check" "$scratch/notaniso.iso" 2>&1)" || true
+grep -Eq "NOT VERIFIED|problem" <<<"$out" \
+  && ok "a file that is not a readable medium is refused instead of approved" \
+  || bad "a non-image reached a verdict: $(head -c 200 <<<"$out" | tr '\n' ' ')"
 say
 say "iso archive wiring: $passed passed, $failed failed"
 (( failed == 0 )) || exit 1

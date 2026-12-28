@@ -125,9 +125,11 @@ packages, and nothing in this repository points at it any more:
   in the image that is not Debian's or Mori's, and any key in
   `/etc/apt/trusted.gpg.d` that is not a Debian archive key. Mori's own build key -
   `mori.key.chroot.asc`, which `iso/build.sh` puts there so the bootstrap can read a
-  `signed-by=` archive before the keyring package exists - is removed by that hook rather
-  than refused, because a key in the global trust store authenticates every source the
-  installed machine ever gets.
+  `signed-by=` archive before the keyring package exists - is left to live-build, which
+  owns its removal and fails a build if the file is gone early. Whether anything reached
+  the medium is answered by `iso/check-image-apt.sh`, which reads the finished image:
+  the chroot tree is not the artifact, because live-build reinstalls its own archives
+  entry after the root filesystem image has been made.
 - `web/publish.sh` needs `MORI_DOWNLOAD_BASE` for the same reason, and
   `web/index.sh` prints that Mori publishes no repository unless
   `MORI_APT_LINE`, `MORI_FINGERPRINT` and `MORI_KEY_URL` are all set.

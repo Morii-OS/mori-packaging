@@ -233,38 +233,36 @@ if [[ ! -f "$ISO" ]]; then
     exit 1
 fi
 
-# The image is squashfs'd from this chroot tree, so whatever the tree holds at this moment is what
-# an installed system inherits. 0140-mori-archive.hook.chroot checks the same thing mid-build and
-# cannot see what happens afterwards: its own run happens before live-build re-mounts and
-# deconfigures the archives it installed, and a key in /etc/apt/trusted.gpg.d authenticates every
-# source on the machine while a source here is an archive Mori neither builds nor signs nor revokes.
-#
-# This is the end-state half of that rule, and it is measured: an image shipped
-# /etc/apt/sources.list.d/cutefish.list and /etc/apt/trusted.gpg.d/cutefish.key.asc, and seven
-# desktop packages in it came from that archive at versions Mori's archive does not carry.
-for dir in chroot/etc/apt/trusted.gpg.d chroot/etc/apt/sources.list.d; do
-    [[ -d $dir ]] || continue
-    for entry in "$dir"/*; do
-        [[ -e $entry ]] || continue
-        case "${entry##*/}" in
-            debian-archive-*|debian.sources|debian.list|mori-os.sources) ;;
-            mori.key.*|mori.list*)
-                echo "==> [image] $entry is still in the tree the image was made from. live-build installs this file for the build and removes it when the chroot stage is deconfigured; it did not. An installed system would carry a key in its global trust store, or a source file that is not the conffile mori-archive-keyring owns." >&2
-                exit 1
-                ;;
-            *)
-                echo "==> [image] $entry is in the delivered image: an apt source or key that is neither Debian's nor Mori's. If it is only needed to build, name it in iso/config/archives with a .chroot suffix; if Mori ships it, an installed system updates from an archive Mori does not operate." >&2
-                exit 1
-                ;;
-        esac
-    done
-done
-echo "==> [image] the tree the image was made from carries Debian's apt files and Mori's keyring conffile, and nothing else"
-
 NAME="${1:-mori-debian-13-$ARCH}"
 mv "$ISO" "$NAME.iso"
 if [[ -f "live-image-$ARCH.packages" ]]; then
     mv "live-image-$ARCH.packages" "$NAME.packages"
+fi
+
+# What the medium carries for apt, read out of the medium. That is a different question from what
+# the chroot tree holds: live-build reinstalls its own archives entry after the root filesystem
+# image has already been made, so at the end of the build the tree is wrong in both directions.
+# 0140-mori-archive.hook.chroot compared the shipped source against the build line mid-build; this
+# checks the artifact someone downloads.
+#
+# A non-zero status here is a defect in the image, and the build stops before it writes a .buildinfo
+# for it. Status 3 means the image could not be read from inside this build at all: the check says
+# NOT VERIFIED rather than pretending, and iso/ci-build.sh and scripts/vm/check-iso.sh are what an
+# image built that way has to lean on.
+if [[ -x check-image-apt.sh ]]; then
+    set +e
+    image_check="$(./check-image-apt.sh "$NAME.iso" 2>&1)"
+    image_check_status=$?
+    set -e
+    printf '%s\n' "$image_check" | sed -e 's/^/==> [image] /'
+    case "$image_check_status" in
+        0) ;;
+        3) echo "==> [image] NOT VERIFIED from inside this build; inspect the medium before shipping it." >&2 ;;
+        *) exit 1 ;;
+    esac
+else
+    echo "==> [image] iso/check-image-apt.sh is missing or not executable, so the delivered image was not inspected" >&2
+    exit 1
 fi
 
 # What this file is, said by the build rather than by whoever uploads it: the
