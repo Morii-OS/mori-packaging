@@ -82,12 +82,45 @@ ARCHIVES="config/archives"
 mkdir -p "$ARCHIVES"
 trap 'rm -f "$ARCHIVES/mori.list.chroot" "$ARCHIVES/mori.key.chroot"' EXIT
 
+# A signed-by= line names a keyring that only exists once mori-archive-keyring is
+# installed, which is later than the first apt run the build makes. Measured: the
+# bootstrap stage died with `Reading "/usr/share/keyrings/mori-os-archive-keyring.gpg":
+# No such file or directory`. So when the operator also hands over MORI_APT_KEY, the
+# build authenticates through that key - live-build puts it in the chroot's trusted
+# store before it reads any index - and the signed-by form stays what the installed
+# system uses, because the package ships both the file and the source line naming it.
+build_line="$MORI_APT_LINE"
+case "$MORI_APT_LINE" in
+    *"signed-by="*)
+        if [[ -n "${MORI_APT_KEY:-}" ]]; then
+            rest="${MORI_APT_LINE#*[}"
+            opts="${rest%%]*}"
+            after="${rest#*]}"
+            keep=""
+            for opt in $opts; do
+                [[ "$opt" == signed-by=* ]] && continue
+                keep+="$opt "
+            done
+            keep="${keep% }"
+            if [[ -n "$keep" ]]; then
+                build_line="deb [$keep]$after"
+            else
+                build_line="deb$after"
+            fi
+            echo "==> [archives] the build reads the archive through MORI_APT_KEY; the"
+            echo "    signed-by path is left to mori-archive-keyring on the installed system"
+            echo "      build line:     $build_line"
+            echo "      installed line: $MORI_APT_LINE"
+        fi
+        ;;
+esac
+
 # Substituted in bash rather than sed: an apt line carries | and [ ] freely, and
 # a delimiter-escaped sed is a way to write the wrong line silently.
 while IFS= read -r line; do
-    printf '%s\n' "${line//@APT_LINE@/$MORI_APT_LINE}"
+    printf '%s\n' "${line//@APT_LINE@/$build_line}"
 done < "$ARCHIVES/mori.list.chroot.in" > "$ARCHIVES/mori.list.chroot"
-echo "==> [archives] using: $MORI_APT_LINE"
+echo "==> [archives] using: $build_line"
 
 if [[ -n "${MORI_APT_KEY:-}" ]]; then
     if [[ -f "$MORI_APT_KEY" ]]; then
@@ -219,6 +252,7 @@ else
     printf 'source-date-epoch=\n' >> "$NAME.buildinfo"
 fi
 printf 'apt-line=%s\n' "$MORI_APT_LINE" >> "$NAME.buildinfo"
+printf 'apt-line-build=%s\n' "$build_line" >> "$NAME.buildinfo"
 printf 'size=%s\n' "$(stat -c %s "$NAME.iso")" >> "$NAME.buildinfo"
 sha256sum "$NAME.iso" | awk '{ print "sha256=" $1 }' >> "$NAME.buildinfo"
 echo "==> [buildinfo] $NAME.buildinfo"
