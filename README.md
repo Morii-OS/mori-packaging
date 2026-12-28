@@ -123,7 +123,11 @@ packages, and nothing in this repository points at it any more:
   Mori's archive does not carry. Both files are gone, and
   `iso/config/hooks/normal/0140-mori-archive.hook.chroot` now refuses any apt source
   in the image that is not Debian's or Mori's, and any key in
-  `/etc/apt/trusted.gpg.d` that is not a Debian archive key.
+  `/etc/apt/trusted.gpg.d` that is not a Debian archive key. Mori's own build key -
+  `mori.key.chroot.asc`, which `iso/build.sh` puts there so the bootstrap can read a
+  `signed-by=` archive before the keyring package exists - is removed by that hook rather
+  than refused, because a key in the global trust store authenticates every source the
+  installed machine ever gets.
 - `web/publish.sh` needs `MORI_DOWNLOAD_BASE` for the same reason, and
   `web/index.sh` prints that Mori publishes no repository unless
   `MORI_APT_LINE`, `MORI_FINGERPRINT` and `MORI_KEY_URL` are all set.
