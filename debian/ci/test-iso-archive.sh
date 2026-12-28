@@ -195,6 +195,32 @@ expect_hook_fail "another project's source shipped in the image is refused" "nei
 r="$(fixture foreignkey)"
 printf 'not debian\n' > "$r/etc/apt/trusted.gpg.d/cutefish.key.asc"
 expect_hook_fail "a non-Debian key left in the global trust store is refused" "trusted.gpg.d" "$r"
+# Mori's own build key is the opposite case: iso/build.sh puts it there on purpose so the
+# bootstrap can read a signed-by= archive before the keyring package exists, so the hook has to
+# take it back out, keep Debian's keys, and say so. A measured failure: the first build that
+# enforced the rule above died on exactly this file.
+r="$(fixture buildkey)"
+printf 'mori build key\n' > "$r/etc/apt/trusted.gpg.d/mori.key.chroot.asc"
+printf 'debian\n' > "$r/etc/apt/trusted.gpg.d/debian-archive-trixie-automatic.asc"
+if out="$(run_hook "$r")"; then
+  if [[ -e "$r/etc/apt/trusted.gpg.d/mori.key.chroot.asc" ]]; then
+    bad "Mori's build key stayed in the global trust store"
+  else
+    ok "Mori's build-time key is removed from the global trust store"
+  fi
+  if [[ -e "$r/etc/apt/trusted.gpg.d/debian-archive-trixie-automatic.asc" ]]; then
+    ok "Debian's own key is left alone beside it"
+  else
+    bad "the hook deleted Debian's key"
+  fi
+  if grep -q "removed the build-time key" <<<"$out"; then
+    ok "the removal is reported rather than done silently"
+  else
+    bad "the hook removed the key without saying so: $(head -c 160 <<<"$out" | tr '\n' ' ')"
+  fi
+else
+  bad "a chroot carrying Mori's own build key was refused: $(head -c 200 <<<"$out" | tr '\n' ' ')"
+fi
 r="$(fixture nolist)"; rm -f "$r/etc/apt/sources.list.d/mori.list"
 expect_hook_fail "no build source at all is refused" "no .*mori.list" "$r"
 r="$(fixture twolines)"

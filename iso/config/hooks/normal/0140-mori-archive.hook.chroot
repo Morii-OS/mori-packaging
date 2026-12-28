@@ -151,7 +151,6 @@ if grep -qiE 'trusted=[yY]es|^[[:space:]]*Trusted:[[:space:]]*(yes|true)' "$SYST
 fi
 
 rm -f "$BUILD_LIST"
-rm -f "$ROOT/etc/apt/trusted.gpg.d/mori.gpg"
 
 # Nothing else may reach the installed system as an apt source or as a key. A source that is
 # neither Debian's nor Mori's is somebody else's archive, and the packages it serves are
@@ -172,9 +171,21 @@ for entry in "$SOURCES_DIR"/*; do
 done
 for entry in "$ROOT/etc/apt/trusted.gpg.d"/*; do
     [ -e "$entry" ] || continue
-    case "${entry##*/}" in
+    name="${entry##*/}"
+    case "$name" in
         debian-archive-*) ;;
-        *) die "the image carries ${entry##*/} in /etc/apt/trusted.gpg.d, where a key authenticates every source on the system. Mori's archive is authenticated by $KEYRING_PATH, which mori-archive-keyring installs." ;;
+        # Mori's own build-time key. iso/build.sh writes the key next to the one-line source as
+        # config/archives/mori.key.chroot, and live-build drops a copy here named after that entry
+        # before it reads any index - the bootstrap cannot verify an archive with a signed-by=
+        # path that only mori-archive-keyring creates later. The copy is therefore this build's
+        # doing, not a third party's, and it goes: the installed system authenticates Mori's
+        # archive with the keyring package, and a key here would make Mori's key sign any source
+        # the machine ever gets.
+        mori.key.chroot.asc|mori.key.chroot.gpg|mori.key.binary.asc|mori.key.binary.gpg|mori.gpg|mori.asc)
+            rm -f "$entry"
+            printf 'mori-archive hook: removed the build-time key %s from the global trust store\n' "$name"
+            ;;
+        *) die "the image carries $name in /etc/apt/trusted.gpg.d, where a key authenticates every source on the system. Mori's archive is authenticated by $KEYRING_PATH, which mori-archive-keyring installs." ;;
     esac
 done
 
