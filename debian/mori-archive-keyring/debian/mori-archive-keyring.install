@@ -1,0 +1,3 @@
+keyring/mori-os-archive-keyring.gpg usr/share/keyrings
+keyring/mori-os-archive-keyring.asc usr/share/mori/archive
+etc/apt/sources.list.d/mori-os.sources etc/apt/sources.list.d

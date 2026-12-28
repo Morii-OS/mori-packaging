@@ -1,0 +1,36 @@
+Source: mori-archive-keyring
+Section: misc
+Priority: optional
+# devel@morii-os.invalid is a placeholder, like PUBLISHED and BUCKET in the
+# workflows: Mori has no mailing address of its own yet, and .invalid is the
+# reserved TLD that says so rather than pointing somewhere that is not Mori's.
+Maintainer: Mori OS <devel@morii-os.invalid>
+# The installed key identifier files are read out of the key itself, which needs
+# gpg while the package is built rather than a fingerprint written into a file
+# that a rotation would forget to update.
+Build-Depends: debhelper-compat (= 13),
+               gnupg
+Standards-Version: 4.7.2
+Rules-Requires-Root: no
+Homepage: https://github.com/Morii-OS/mori-packaging
+
+Package: mori-archive-keyring
+Architecture: all
+Depends: ${misc:Depends}
+Recommends: gnupg
+Description: OpenPGP key that authenticates the Mori OS APT archive
+ The public half of Mori OS's archive signing key, installed as a keyring file
+ that an apt source names with Signed-By, together with the apt source itself at
+ /etc/apt/sources.list.d/mori-os.sources. APT will not accept a Release or
+ InRelease file this key does not authenticate, so an installed system updates
+ only from an archive Mori has signed.
+ .
+ The archive URI belongs to this package rather than to the image build, so
+ moving the archive to another host is a package update every installed system
+ receives through the archive it is already configured to use.
+ .
+ The key is fixed to one purpose (certify and sign, on an ed25519 key with a
+ separate signing subkey) and carries an expiry date, so a key that stops being
+ used stops being trusted on its own. Rotating it means a new version of this
+ package, which is how a system that is being kept current receives the new key
+ before the old one expires.

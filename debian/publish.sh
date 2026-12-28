@@ -12,8 +12,11 @@
 #                                                   # repo/pool/trixie-nightly
 #   debian/publish.sh --sign trixie-nightly repo/   # signed with the default
 #                                                   # GnuPG secret key
-#   debian/publish.sh trixie-nightly repo/ out/amd64 out/arm64
-#   debian/publish.sh --add published/ trixie-nightly repo/ out/amd64 out/arm64
+#   debian/publish.sh trixie-nightly repo/ out/amd64
+#   debian/publish.sh --add published/ trixie-nightly repo/ out/amd64
+#
+# Mori OS ships AMD64 only, so one architecture directory is the whole command.
+# A directory carrying another architecture is refused by publish-archive.sh.
 set -Eeuo pipefail
 
 PACKAGING="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -102,8 +105,8 @@ for index in "${indexes[@]}"; do
 done
 
 apt-ftparchive \
-  -o APT::FTPArchive::Release::Origin=Cutefish \
-  -o APT::FTPArchive::Release::Label=Cutefish \
+  -o APT::FTPArchive::Release::Origin="Mori OS" \
+  -o APT::FTPArchive::Release::Label="Mori OS" \
   -o APT::FTPArchive::Release::Suite="$SUITE" \
   -o APT::FTPArchive::Release::Codename="$SUITE" \
   -o APT::FTPArchive::Release::Architectures="${ARCHITECTURES[*]}" \
@@ -113,9 +116,33 @@ apt-ftparchive \
 mv "$ROOT/Release.tmp" "$dists/Release"
 
 if [[ "$SIGN" == true ]]; then
+  # Signing is asked for, so an archive that comes out unsigned is a failure of this
+  # script rather than a state of the world. gpg would exit 0 having written nothing
+  # if the secret key were missing while its public half was still in the ring, and
+  # the result would look published: an index no installed system accepts.
+  if ! grep -q '^sec:' <<<"$(gpg --batch --list-secret-keys --with-colons 2>/dev/null)"; then
+    echo "Error: --sign was asked for and GNUPGHOME has no secret key." >&2
+    echo "       Publish without --sign only for an archive nobody installs from." >&2
+    exit 1
+  fi
   gpg --batch --yes --clearsign -o "$dists/InRelease" "$dists/Release"
   gpg --batch --yes --armor --detach-sign -o "$dists/Release.gpg" "$dists/Release"
-  gpg --batch --yes --armor --export -o "$ROOT/cutefish.asc"
+  gpg --batch --yes --armor --export -o "$ROOT/mori.asc"
+  grep -q '^-----BEGIN PGP SI' "$dists/InRelease" || {
+    echo "Error: $dists/InRelease was written but carries no signature." >&2; exit 1; }
+  grep -q '^-----BEGIN PGP SIGNATURE-----' "$dists/Release.gpg" || {
+    echo "Error: $dists/Release.gpg was written but carries no signature." >&2; exit 1; }
+  # Read into a variable first: piping gpg straight into head means the pipe closes
+  # while gpg is still writing, and under pipefail that reads as a failed signature.
+  # InRelease is clearsigned, so it is verified with one argument - naming a second
+  # file asks gpg for a detached signature and it refuses before looking at the key.
+  if ! verify_output="$(gpg --batch --verify "$dists/InRelease" 2>&1)"; then
+    echo "Error: $dists/InRelease was signed but does not verify with the same keyring:" >&2
+    sed 's/^/     /' <<<"$verify_output" >&2
+    exit 1
+  fi
+  signer="$(grep -oE 'using [A-Za-z]+ key [0-9A-F]+' <<<"$verify_output" | sed -n '1p' | awk '{print $NF}' || true)"
+  echo "==> signed $dists/InRelease with ${signer:-an unnamed key}"
 fi
 
 echo "==> $SUITE (${ARCHITECTURES[*]}): $(find "$pool" -name '*.deb' | wc -l) packages in $ROOT"

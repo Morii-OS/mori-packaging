@@ -1,3 +1,24 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
-Upstream-Name: cutefish-plymouth-theme
-Source: https://github.com/cutefishos/plymouth-theme
+Upstream-Name: mori-plymouth-theme
+Upstream-Contact: Mori OS <devel@morii-os.invalid>
+Source: https://github.com/Morii-OS/mori-boot-theme
+
+Files: *
+Copyright: 2026 Mori OS
+License: GPL-3.0-or-later
+
+# The packaging in this directory came from cutefishos/packaging, which is
+# GPL-3.0-or-later like the theme it once wrapped. None of the artwork did:
+# cutefishos/plymouth-theme publishes no licence text, so nothing from it is
+# here, and the theme this package installs was drawn for Mori. The origin of
+# the packaging itself stays recorded.
+Comment: The boot splash artwork in mori-boot-theme is original to Mori OS. It
+ is not a derivative of cutefishos/plymouth-theme, which was inspected on
+ 2026-12-25 and found to carry no LICENSE, no COPYING and no per-file SPDX
+ header, only a README sentence claiming GPLv3. See
+ mori-os/UPSTREAM_ATTRIBUTION.md for the upstream acknowledgement this
+ distribution as a whole owes.
+
+License: GPL-3.0-or-later
+ On Debian systems, the complete text of the GNU General Public License
+ version 3 can be found in "/usr/share/common-licenses/GPL-3".

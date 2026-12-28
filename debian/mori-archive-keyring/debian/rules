@@ -1,0 +1,89 @@
+#!/usr/bin/make -f
+
+KEYRING = debian/mori-archive-keyring/usr/share/keyrings/mori-os-archive-keyring.gpg
+NAMES = debian/mori-archive-keyring/usr/share/mori/archive
+SOURCE = debian/mori-archive-keyring/etc/apt/sources.list.d/mori-os.sources
+
+%:
+	dh $@
+
+# The key identifiers a system checks an index against are read out of the key
+# file this package installs, not written into a file by hand. A rotation that
+# swaps keyring/mori-os-archive-keyring.gpg therefore rotates every name that
+# has to match it, and a build where the two disagree cannot happen.
+#
+# The fingerprint taken is the one belonging to the primary key, which is the
+# first fpr line after the pub line, so a key with signing subkeys installs one
+# identifier rather than a list. gpg reads --keyring relative to its home
+# directory unless the path is absolute, so $(CURDIR) is part of it.
+#
+# The colon-separated record for a public key is
+#   pub:validity:length:keyid:created:expires:...
+# so field 5 is the key id, 6 the creation time and 7 the expiry, both seconds
+# since the epoch; the fingerprint is field 10 of the fpr record that follows it.
+execute_after_dh_install:
+	install -d $(NAMES)
+	gpg --no-default-keyring --keyring "$(CURDIR)/$(KEYRING)" \
+		--list-keys --with-colons > debian/key-listing
+	awk -F: '$$1 == "fpr" && primary { print $$10; exit } $$1 == "pub" { primary = 1 }' \
+		debian/key-listing > $(NAMES)/fingerprint
+	awk -F: '$$1 == "pub" { print $$5; exit }' debian/key-listing > $(NAMES)/keyid
+	awk -F: '$$1 == "fpr" && signing { print $$10; exit } $$1 == "sub" { signing = 1 }' \
+		debian/key-listing > $(NAMES)/subkey-fingerprint
+	awk -F: '$$1 == "sub" { print $$5; exit }' debian/key-listing > $(NAMES)/subkey-id
+	awk -F: '$$1 == "pub" { print $$6; exit }' debian/key-listing > $(NAMES)/created
+	awk -F: '$$1 == "pub" { print $$7; exit }' debian/key-listing > $(NAMES)/expires
+	rm -f debian/key-listing
+	@for name in fingerprint keyid subkey-fingerprint subkey-id created expires; do \
+		if [ "$$(wc -l < $(NAMES)/$$name)" != 1 ] || [ ! -s $(NAMES)/$$name ]; then \
+			echo "rules: $(NAMES)/$$name is not exactly one line of $(KEYRING)" >&2; \
+			exit 1; \
+		fi; \
+	done
+
+# The archive URI ships from this package rather than being rendered during the image
+# build, so that moving the archive to another host is an update every installed system
+# already knows how to receive instead of a reinstall. That makes this file part of the
+# trust path, and a build can get it wrong in ways that all look fine until a machine fails
+# to update: no file at all, a one-line deb source (which mori-update does not read), an
+# architecture other than amd64, a Signed-By pointing at a path this package never
+# installs, trusted=yes, which makes the signature decorative, or a suite the updater is
+# not configured for. These checks continue the target above: a second recipe for the same
+# debhelper hook would silently replace the one that writes the key identifier files.
+	@if [ ! -s $(SOURCE) ]; then \
+		echo "rules: $(SOURCE) is missing or empty; an installed system would have no Mori archive configured" >&2; \
+		exit 1; \
+	fi
+	@grep -q '^Types: deb$$' $(SOURCE) || { \
+		echo "rules: $(SOURCE) has no 'Types: deb' stanza, and mori-update reads deb822 sources" >&2; exit 1; }
+	@if [ "$$(grep -cE '^URIs: https://[^[:space:]]+$$' $(SOURCE))" != 1 ]; then \
+		echo "rules: $(SOURCE) does not name exactly one https:// archive URI" >&2; exit 1; \
+	fi
+	@if grep -qE '^[[:space:]]*(deb|deb-src)[[:space:]]' $(SOURCE); then \
+		echo "rules: $(SOURCE) carries a one-line deb entry beside the deb822 stanza" >&2; exit 1; \
+	fi
+	@grep -q '^Architectures: amd64$$' $(SOURCE) || { \
+		echo "rules: $(SOURCE) does not pin Architectures: amd64" >&2; exit 1; }
+	@grep -q '^Signed-By: /usr/share/keyrings/mori-os-archive-keyring.gpg$$' $(SOURCE) || { \
+		echo "rules: $(SOURCE) does not sign with the keyring file this package installs" >&2; exit 1; }
+	@if grep -qiE 'trusted=[yY]es|^[[:space:]]*Trusted:[[:space:]]*(yes|true)' $(SOURCE); then \
+		echo "rules: $(SOURCE) says trusted, which believes an archive whatever signs it" >&2; exit 1; \
+	fi
+	@# apt parses deb822 strictly: a line that is neither a comment, blank, nor
+	@# "Field: value" makes the whole source unreadable, and the symptom on a machine
+	@# is an update that silently stops offering Mori packages.
+	@if grep -vE '^[[:space:]]*$$|^[[:space:]]*#|^[A-Za-z][A-Za-z0-9-]*:[[:space:]]*[^[:space:]]' $(SOURCE); then \
+		echo "rules: the lines above in $(SOURCE) are not deb822 fields" >&2; exit 1; \
+	fi
+	@# The suite has to be the one mori-update reads, or every installed system sits at
+	@# "no-archive" forever: the updater looks for a source naming its configured suite.
+	@# Cross-checked against the updater source beside this package when it is present,
+	@# because a built .deb is not necessarily available at build time.
+	@want=$$(sed -n "s/.*'suite'[[:space:]]*:[[:space:]]*'\([^']*\)'.*/\1/p" ../mori-update/usr/sbin/mori-update 2>/dev/null | head -1); \
+	suite=$$(sed -n 's/^Suites:[[:space:]]*\([^[:space:]]*\).*/\1/p' $(SOURCE) | head -1); \
+	if [ -z "$$suite" ]; then \
+		echo "rules: $(SOURCE) names no Suites" >&2; exit 1; \
+	fi; \
+	if [ -n "$$want" ] && [ "$$want" != "$$suite" ]; then \
+		echo "rules: $(SOURCE) points at suite $$suite but mori-update is configured for $$want" >&2; exit 1; \
+	fi

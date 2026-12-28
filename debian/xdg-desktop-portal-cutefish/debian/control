@@ -1,7 +1,7 @@
 Source: xdg-desktop-portal-cutefish
 Section: x11
 Priority: optional
-Maintainer: Reion Wong <reionwong@gmail.com>
+Maintainer: Mori OS <devel@morii-os.invalid>
 Build-Depends: cmake,
                debhelper-compat (= 13),
                cutefish-toolkit,
@@ -14,7 +14,7 @@ Build-Depends: cmake,
                libpipewire-0.3-dev,
                libsystemd-dev
 Standards-Version: 4.7.2
-Homepage: https://github.com/cutefishos/xdg-desktop-portal-cutefish
+Homepage: https://github.com/Morii-OS/mori-xdg-desktop-portal
 
 Package: xdg-desktop-portal-cutefish
 Architecture: any
@@ -24,6 +24,6 @@ Depends: xdg-desktop-portal,
          ${misc:Depends},
          ${shlibs:Depends}
 Recommends: cutefish-compositor
-Description: xdg-desktop-portal backend for Cutefish
+Description: xdg-desktop-portal backend for Mori OS
  File chooser, screenshot, screen cast and the other desktop portals of the
- Cutefish desktop, for sandboxed and other applications.
+ Mori desktop, for sandboxed and other applications.

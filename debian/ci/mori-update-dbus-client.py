@@ -1,0 +1,345 @@
+#!/usr/bin/env python3
+"""One scenario of the Mori Settings contract, exercised over a real bus.
+
+Called by debian/ci/test-mori-update-dbus.sh inside dbus-run-session, with the
+service already reachable through the environment the script exported. It is a
+client and nothing else: it reads properties, calls methods, waits for the state
+the updater reports, and says what it saw. The assertions are the ones that matter
+for the page rather than a count of lines, because a page cannot tell the
+difference between an absent property and an empty one, and both are bugs.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+from dasbus.connection import SessionMessageBus, SystemMessageBus
+from dasbus.error import DBusError
+
+BUS_NAME = 'org.mori.Services'
+OBJECT_PATH = '/org/mori/Services/SoftwareUpdate'
+INTERFACE = 'org.mori.Services.SoftwareUpdate'
+NOT_AUTHORIZED = 'org.mori.Services.Error.NotAuthorized'
+
+SCRATCH = os.environ['MORI_DBUS_SCRATCH']
+
+passed = 0
+failed = 0
+
+
+def ok(what):
+    global passed
+    passed += 1
+    print('  ok    %s' % what)
+
+
+def bad(what):
+    global failed
+    failed += 1
+    print('  FAIL  %s' % what)
+
+
+def check(condition, what):
+    ok(what) if condition else bad(what)
+
+
+def says(pattern, text):
+    return bool(re.search(pattern, text or ''))
+
+
+def wait_for(proxy, attribute, predicate, limit=25.0):
+    """Poll a property until it answers, because the service works in a thread."""
+    deadline = time.time() + limit
+    value = None
+    while time.time() < deadline:
+        value = getattr(proxy, attribute)
+        if predicate(value):
+            return True, value
+        time.sleep(0.1)
+    return False, value
+
+
+def calls_file():
+    path = os.path.join(SCRATCH, 'calls')
+    if not os.path.exists(path):
+        return ''
+    with open(path, encoding='utf-8') as handle:
+        return handle.read()
+
+
+def status_path():
+    with open(os.path.join(SCRATCH, 'etc/mori-update/config.json'), encoding='utf-8') as handle:
+        return json.load(handle)['status_file']
+
+
+def write_status(payload):
+    path = status_path()
+    with open(path, 'w', encoding='utf-8') as handle:
+        json.dump(payload, handle, indent=1, sort_keys=True)
+
+
+def history_lines():
+    with open(os.path.join(SCRATCH, 'var/lib/mori-update/history.jsonl'), encoding='utf-8') as handle:
+        return [line for line in handle.read().splitlines() if line.strip()]
+
+
+def fixture(name):
+    with open(os.path.join(SCRATCH, 'fixture', name), encoding='utf-8') as handle:
+        return json.load(handle)
+
+
+def main():
+    scenario = sys.argv[1]
+    # The same bus the service publishes itself on, so a test that ran on the session
+    # bus would not be testing the interface Mori Settings is allowed to reach.
+    bus = SessionMessageBus() if os.environ.get('MORI_DBUS_SESSION') else SystemMessageBus()
+    if not bus.check_connection():
+        bad('there is no bus to connect to')
+        return 1
+    proxy = bus.get_proxy(BUS_NAME, OBJECT_PATH, INTERFACE)
+    properties = bus.get_proxy(BUS_NAME, OBJECT_PATH, 'org.freedesktop.DBus.Properties')
+
+    # --- present on the bus ------------------------------------------------
+    check(owned(bus), '%s is owned, by activation or by the unit' % BUS_NAME)
+    introspect = bus.get_proxy(BUS_NAME, OBJECT_PATH, 'org.freedesktop.DBus.Introspectable')
+    xml = introspect.Introspect()
+    check('name="%s"' % INTERFACE in xml, 'the object advertises %s' % INTERFACE)
+    for member in ('State', 'Pending', 'Phase', 'Progress', 'CanCancel', 'Error', 'LastCheck',
+                   'Archive', 'Suite', 'Architecture', 'Fingerprint', 'Signer', 'KeyExpires',
+                   'Bytes', 'Product', 'Version', 'UpdaterVersion', 'IndexSha256',
+                   'RestartNeeded', 'Automatic', 'History', 'Recovery'):
+        # Attribute order is the bus's business, not ours: GDBus writes type before
+        # name and dasbus writes it the other way round.
+        check(re.search(r'<property[^>]*\bname="%s"' % member, xml) is not None,
+              'the interface publishes %s' % member)
+    for member in ('Refresh', 'Check', 'Update', 'Cancel', 'Restart', 'SetAutomatic'):
+        check(re.search(r'<method[^>]*\bname="%s"' % member, xml) is not None,
+              'the interface offers %s()' % member)
+
+    if scenario == 'root':
+        read_only(proxy, properties)
+        drives_updater(proxy)
+        authorise(proxy)
+    elif scenario == 'unprivileged':
+        refuses(proxy)
+    elif scenario == 'polkit-deny':
+        refused_by_polkit(proxy)
+    elif scenario == 'polkit-grant':
+        granted_by_polkit(proxy)
+    else:
+        bad('unknown scenario %s' % scenario)
+
+    print('\nmori-update D-Bus (%s): %d passed, %d failed' % (scenario, passed, failed))
+    return 1 if failed else 0
+
+
+def owned(bus):
+    try:
+        dbus = bus.get_proxy('org.freedesktop.DBus', '/org/freedesktop/DBus')
+        return BUS_NAME in dbus.ListNames()
+    except Exception:                                          # noqa: BLE001
+        return False
+
+
+def read_only(proxy, properties):
+    base = fixture('status.json')
+    check(proxy.State == 'available', 'the state is what the status file said')
+    check([row[0] for row in proxy.Pending] == [row['package'] for row in base['pending']],
+          'the pending set names the packages the signed index offered')
+    check(all(row[1] and row[2] for row in proxy.Pending),
+          'each row carries the installed version and the version offered')
+    check([int(row[3]) for row in proxy.Pending] == [row['size'] for row in base['pending']],
+          'each row carries the download size')
+    check(int(proxy.Bytes) == base['bytes'], 'the total is the sum of the pending sizes')
+    check(proxy.Archive == base['archive'] and proxy.Suite == base['suite']
+          and proxy.Architecture == base['architecture'],
+          'the page can say which archive and suite the update comes from')
+    check(proxy.Fingerprint == base['fingerprint'] and proxy.Signer == base['signer'],
+          'the key fingerprint and the signing key id come from the verified check')
+    check(proxy.KeyExpires == base['key_expires'] and proxy.IndexSha256 == base['index_sha256'],
+          'the key expiry and the index hash are reported as recorded')
+    check(proxy.LastCheck == base['time'], 'the time of the check that produced this is shown')
+    check(proxy.Product == 'Mori OS 1.0.1 (trixie)' and proxy.Version == '1.0.1',
+          'the product version comes from os-release rather than from a constant')
+    check(proxy.UpdaterVersion == '3', 'the updater version comes from the package database')
+    check(proxy.Automatic is True, 'the daily timer is reported as enabled')
+    check(len(proxy.History) == 1 and proxy.History[0][0] == '20261228T020000',
+          'the history shows the records the updater wrote, newest first')
+    check('package(s)' in proxy.History[0][3], 'a history row says what it changed')
+    check(proxy.RestartNeeded is False, 'an apply from this boot does not ask for a reboot')
+    check(says('fallback', proxy.Recovery), 'the recovery text is the updater\'s own boot report')
+    check(proxy.Progress == -1 and proxy.CanCancel is False,
+          'nothing is running, so no progress is claimed and there is nothing to cancel')
+
+    # A page that only reads once goes stale; refresh has to pick up a new check.
+    changed = dict(base, status='up-to-date', pending=[], bytes=0)
+    write_status(changed)
+    proxy.Refresh()
+    deadline = time.time() + 10
+    while time.time() < deadline and proxy.State != 'up-to-date':
+        proxy.Refresh()
+        time.sleep(0.2)
+    check(proxy.State == 'up-to-date', 'refresh picks up a status file the timer rewrote')
+    check(proxy.Pending == [], 'a system with nothing pending shows an empty list')
+
+    # And a status file that reports a refusal is not shown as "up to date".
+    write_status(dict(base, status='blocked', notes=['the archive is not signed by the key']))
+    proxy.Refresh()
+    time.sleep(0.4)
+    proxy.Refresh()
+    check(proxy.State == 'error', 'a blocked check is reported as an error, not as up to date')
+    check(says('not signed', proxy.Error), 'the updater\'s own reason reaches the page')
+    write_status(base)
+    proxy.Refresh()
+    time.sleep(0.4)
+
+    # A record applied in an earlier boot is the only thing that can honestly say
+    # "restart to finish", because this layout has no other way back.
+    path = os.path.join(SCRATCH, 'var/lib/mori-update/history.jsonl')
+    with open(path, encoding='utf-8') as handle:
+        first = handle.read().splitlines()[0]
+    foreign = json.loads(first)
+    foreign['id'] = '20261228T030000'
+    foreign['boot_id'] = '00000000-0000-0000-0000-000000000000'
+    with open(path, 'a', encoding='utf-8') as handle:
+        handle.write(json.dumps(foreign, sort_keys=True) + '\n')
+    proxy.Refresh()
+    got, state = wait_for(proxy, 'RestartNeeded', lambda value: value is True)
+    check(got, 'an update applied in an earlier boot is reported as needing a restart')
+    check(proxy.State == 'restart',
+          'the state the page draws is "restart", not "up to date"')
+    with open(path, 'w', encoding='utf-8') as handle:
+        handle.write(first + '\n')
+    write_status(base)
+    proxy.Refresh()
+    time.sleep(0.4)
+
+
+def drives_updater(proxy):
+    """The operations are the updater's commands, and the page sees them happen."""
+    proxy.Check()
+    got, state = wait_for(proxy, 'State', lambda value: value == 'available')
+    check(got, 'a check runs the updater and comes back to the state the new file says')
+    got, count = wait_for(proxy, 'Pending', lambda value: len(value) == 3)
+    check(count if got else len(proxy.Pending), 'the check\'s answer replaces the old pending set')
+    with open(os.path.join(SCRATCH, 'calls'), encoding='utf-8') as handle:
+        check('check --json' in handle.read(), 'the service ran mori-update check, not its own copy')
+
+    proxy.Update()
+    got, phase = wait_for(proxy, 'Phase', lambda value: value == 'installing')
+    check(got, 'the install reports the phase the updater\'s own output named')
+    got, state = wait_for(proxy, 'State', lambda value: value == 'up-to-date')
+    check(got, 'a completed install leaves the page up to date')
+    check(proxy.CanCancel is False, 'a finished install has nothing to cancel')
+    check(len(history_lines()) == 2, 'the install was recorded in the updater\'s history')
+    with open(os.path.join(SCRATCH, 'calls'), encoding='utf-8') as handle:
+        check('apply --yes' in handle.read(), 'the service ran mori-update apply --yes')
+    check(os.path.exists(os.path.join(SCRATCH, 'var/lib/mori-update/applied')),
+          'the updater ran the install rather than the service only reporting one')
+
+    proxy.Restart()
+    check('reboot' in calls_file(), 'restart asks systemd to reboot, which is all this layout offers')
+    proxy.SetAutomatic(False)
+    check(proxy.Automatic is False, 'turning the daily check off is visible to the page')
+    proxy.SetAutomatic(True)
+    check(proxy.Automatic is True, 'and turning it back on is too')
+
+
+def authorise(proxy):
+    """Cancel is offered while a download runs and refused once installation starts."""
+    before = len(history_lines())
+    # The previous run left the system up to date; the cancel tests need a pending
+    # set to work on, so put the file back the way a fresh check would leave it.
+    write_status(fixture('status.json'))
+    proxy.Refresh()
+    slow = os.path.join(SCRATCH, 'fixture', 'slow')
+    with open(slow, 'w', encoding='utf-8') as handle:
+        handle.write('slow')
+    proxy.Update()
+    got, cancelable = wait_for(proxy, 'CanCancel', lambda value: value is True)
+    check(cancelable if got else proxy.CanCancel, 'a running download can be cancelled')
+    proxy.Cancel()
+    got, _state = wait_for(proxy, 'State', lambda value: value == 'error')
+    check(got, 'cancelling ends the run and says so rather than pretending success')
+    check(os.path.exists(os.path.join(SCRATCH, 'download-stopped')),
+          'the updater process was stopped while it was still downloading')
+    os.remove(slow)
+    check(len(history_lines()) == before,
+          'a cancelled run wrote no history record, because it changed nothing')
+
+    # The same call once dpkg is running must not be allowed.
+    marker = os.path.join(SCRATCH, 'fixture', 'slowinstall')
+    write_status(fixture('status.json'))
+    with open(marker, 'w', encoding='utf-8') as handle:
+        handle.write('slowinstall')
+    proxy.Update()
+    got, _phase = wait_for(proxy, 'Phase', lambda value: value == 'installing')
+    check(got, 'the install phase reaches the page from the updater\'s output')
+    error = None
+    try:
+        proxy.Cancel()
+        bad('cancelling an installation was accepted')
+    except DBusError as raised:
+        error = raised
+        check(NOT_AUTHORIZED in getattr(error, 'dbus_name', ''),
+              'cancelling an installation is refused as a D-Bus error, not as a crash')
+        check(says('dpkg', str(error)),
+              'the refusal says why: dpkg would be left for a person to finish')
+    os.remove(marker)
+    wait_for(proxy, 'State', lambda value: value in ('up-to-date', 'error'), limit=40)
+
+
+def refuses(proxy):
+    """No polkit on this bus, and the caller is not root: nothing is permitted."""
+    for name in ('Update', 'Restart'):
+        try:
+            getattr(proxy, name)()
+            bad('%s() was accepted from an unprivileged caller' % name)
+        except DBusError as error:
+            text = getattr(error, 'dbus_name', '') + ' ' + str(error)
+            check(NOT_AUTHORIZED in text, '%s() reports %s' % (name, NOT_AUTHORIZED))
+            check(says('polkit|root', text), '%s() explains who is missing' % name)
+    check(not os.path.exists(os.path.join(SCRATCH, 'var/lib/mori-update/applied')),
+          'the refused install installed nothing')
+    check('reboot' not in calls_file(), 'the refused restart did not reboot the machine')
+    try:
+        proxy.SetAutomatic(False)
+        bad('SetAutomatic() was accepted from an unprivileged caller')
+    except DBusError as error:
+        check(NOT_AUTHORIZED in getattr(error, 'dbus_name', ''),
+              'SetAutomatic() reports %s' % NOT_AUTHORIZED)
+    check(proxy.Automatic is True, 'and the timer is still enabled, as it was')
+    proxy.Check()
+    got, state = wait_for(proxy, 'State', lambda value: value in ('available', 'up-to-date', 'error'))
+    check(got, 'checking the archive is still allowed, because it changes nothing')
+
+
+def refused_by_polkit(proxy):
+    """polkit is on the bus and says no. Its answer is obeyed even for root."""
+    for name in ('Update', 'Restart'):
+        try:
+            getattr(proxy, name)()
+            bad('%s() went ahead while polkit was refusing' % name)
+        except DBusError as error:
+            check(NOT_AUTHORIZED in getattr(error, 'dbus_name', ''),
+                  '%s() refused by polkit reports %s' % (name, NOT_AUTHORIZED))
+    check(os.path.exists(os.path.join(SCRATCH, 'polkit-asked')),
+          'the service asked the authority rather than assuming its own rights')
+    check(not os.path.exists(os.path.join(SCRATCH, 'var/lib/mori-update/applied')),
+          'a refused install installed nothing even as root')
+
+
+def granted_by_polkit(proxy):
+    """polkit says yes for a caller that is not root, and the work is done."""
+    proxy.Update()
+    got, state = wait_for(proxy, 'State', lambda value: value == 'up-to-date', limit=40)
+    check(got, 'a caller polkit trusts can install the pending set')
+    check(os.path.exists(os.path.join(SCRATCH, 'var/lib/mori-update/applied')),
+          'the install ran through the updater rather than being reported only')
+
+
+if __name__ == '__main__':
+    sys.exit(main())

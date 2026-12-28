@@ -1,0 +1,16 @@
+# Mori OS's own package archive.
+#
+# This file belongs to mori-archive-keyring rather than to the image build, so that moving
+# the archive to another host is a package update: an installed system gets the new URI the
+# same way it gets any other update, and does not have to be reinstalled. The URI here is
+# the one debian/publish-archive.sh pushes to.
+#
+# Signed-By names the keyring this package installs, so the key authenticates this source
+# and nothing else on the system. mori-update reads this file and checks the signing key's
+# fingerprint against /usr/share/mori/archive before it believes an offer.
+Types: deb
+URIs: https://raw.githubusercontent.com/Morii-OS/mori-os/archive/debian
+Suites: trixie-nightly
+Components: main
+Architectures: amd64
+Signed-By: /usr/share/keyrings/mori-os-archive-keyring.gpg

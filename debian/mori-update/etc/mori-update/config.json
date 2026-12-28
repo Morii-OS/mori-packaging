@@ -1,0 +1,5 @@
+{
+ "architecture": "amd64",
+ "component": "main",
+ "suite": "trixie-nightly"
+}

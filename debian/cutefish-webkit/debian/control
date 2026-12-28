@@ -1,7 +1,7 @@
 Source: cutefish-webkit
 Section: libs
 Priority: optional
-Maintainer: Reion Wong <reionwong@gmail.com>
+Maintainer: Mori OS <devel@morii-os.invalid>
 Build-Depends: cmake,
                debhelper-compat (= 13),
                ninja-build,
@@ -42,7 +42,7 @@ Build-Depends: cmake,
                bubblewrap,
                xdg-dbus-proxy
 Standards-Version: 4.7.2
-Homepage: https://github.com/cutefishos/cutefish-webkit
+Homepage: https://github.com/Morii-OS/mori-webkit
 
 Package: cutefish-webkit
 Architecture: any
@@ -55,8 +55,8 @@ Depends: ${misc:Depends},
 Recommends: gstreamer1.0-plugins-bad,
             gstreamer1.0-libav,
             gstreamer1.0-gl
-Description: Cutefish web engine
- The web engine of the Cutefish desktop: a WebKit port based on WPE WebKit,
+Description: Mori OS web engine
+ The web engine of the Mori desktop: a WebKit port based on WPE WebKit,
  with the curl network backend, Skia rendering into DMA-BUF buffers, media
  through GStreamer and web processes in a bubblewrap sandbox. It holds
  libcutefish-webkit with WebKit's and JavaScriptCore's C APIs, the web and

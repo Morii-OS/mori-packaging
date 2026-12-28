@@ -1,0 +1,42 @@
+Source: mori-update
+Section: admin
+Priority: optional
+# devel@morii-os.invalid is a placeholder, like PUBLISHED and BUCKET in the
+# workflows: Mori has no mailing address of its own yet, and .invalid is the
+# reserved TLD that says so rather than pointing somewhere that is not Mori's.
+Maintainer: Mori OS <devel@morii-os.invalid>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.2
+Rules-Requires-Root: no
+Homepage: https://github.com/Morii-OS/mori-packaging
+
+Package: mori-update
+Architecture: all
+Depends: apt,
+         ca-certificates,
+         dpkg,
+         gpgv,
+         mori-archive-keyring,
+         python3,
+         python3-dasbus,
+         python3-gi,
+         ${misc:Depends}
+Recommends: polkitd,
+            systemd
+Description: updates a Mori OS system from the archive Mori signs
+ Mori OS is Debian with Mori's own packages on top, so installing an update is
+ apt's job. This package is the part that decides whether the archive may be
+ believed, and what happened once it was: it authenticates the signed index with
+ the keyring from mori-archive-keyring rather than with apt's trust settings,
+ restricts itself to the suite and architecture Mori publishes, keeps a record
+ of every change with the packages and versions it applied, and retains the
+ downloaded packages so a change can be reversed.
+ .
+ It ships a oneshot service and a daily timer that refresh and verify the index
+ and write a status file, the mori-update command with status, check, verify,
+ apply, history, rollback and boot subcommands, and the D-Bus service
+ org.mori.Services that Mori Settings talks to. That service answers from the
+ same status and history files and runs the same commands, so the page and a
+ terminal cannot disagree about what is pending or who signed it, and it asks
+ polkit who is allowed to ask for a change. Nothing is installed without an
+ explicit "mori-update apply --yes".

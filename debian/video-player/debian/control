@@ -1,7 +1,7 @@
 Source: cutefish-video-player
 Section: video
 Priority: optional
-Maintainer: Reion Wong <reionwong@gmail.com>
+Maintainer: Mori OS <devel@morii-os.invalid>
 Build-Depends: cmake,
                debhelper-compat (= 13),
                cutefish-toolkit,
@@ -14,7 +14,7 @@ Build-Depends: cmake,
                libswscale-dev,
                pkg-config
 Standards-Version: 4.7.2
-Homepage: https://github.com/cutefishos/video-player
+Homepage: https://github.com/Morii-OS/mori-video-player
 
 Package: cutefish-video-player
 Architecture: any
@@ -22,5 +22,5 @@ Depends: cutefish-toolkit,
          libmpv2,
          ${misc:Depends},
          ${shlibs:Depends}
-Description: CutefishOS Video Player
+Description: Mori OS video player
  Play local video files and control playback, volume and subtitles.

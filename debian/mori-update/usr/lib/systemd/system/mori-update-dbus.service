@@ -1,0 +1,27 @@
+# mori-update-dbus.service — the updater's answer to Mori Settings.
+
+[Unit]
+Description=Mori OS updater service
+Documentation=https://github.com/Morii-OS/mori-packaging
+# Started by the bus on demand, so the bus has to be up first, and a service that
+# could not take its name would leave the page showing nothing.
+After=dbus.service
+Wants=dbus.service
+
+[Service]
+Type=dbus
+BusName=org.mori.Services
+ExecStart=/usr/lib/mori-update/mori-update-service
+# Root, because the methods that change the system run "mori-update apply", which
+# runs apt. Who may ask is decided per call by polkit, not by who owns the unit.
+User=root
+Restart=on-failure
+RestartSec=5s
+# A worker that runs apt cannot be sandboxed the way the daily check is: that unit
+# has ProtectSystem=full because it writes nothing outside its state directory, and
+# this one writes to the system by design.
+PrivateTmp=yes
+UMask=0027
+# Deliberately no [Install] section: /usr/share/dbus-1/system-services starts this
+# unit when Mori Settings asks, and enabling it would keep a root process running on
+# a machine that may never open the page.

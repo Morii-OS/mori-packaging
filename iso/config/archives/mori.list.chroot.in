@@ -1,0 +1,13 @@
+# Mori's APT archive, rendered by iso/build.sh into iso/config/archives/mori.list.chroot.
+#
+# The line is not written here. Mori runs no package archive yet, and the line
+# that used to be in this file pointed at somebody else's:
+#
+#   deb https://download.cutefish.org/debian trixie-nightly main
+#
+# which meant a Mori ISO was installing Mori-named packages built and signed by
+# another project, and nothing in the tree said so. iso/build.sh now refuses to
+# build unless MORI_APT_LINE names an archive Mori operates, and says which one it
+# used. The live-build stages that read this file are chroot_archives; the
+# .chroot suffix keeps the entry out of the binary's own sources.list.
+@APT_LINE@

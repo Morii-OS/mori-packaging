@@ -3,7 +3,24 @@ set -e
 
 #DEBHELPER#
 
-if [ "$1" = remove ] || [ "$1" = abort-install ] || [ "$1" = disappear ]; then
-    dpkg-divert --package cutefish-release --rename \
-        --divert /usr/lib/os-release.debian --remove /usr/lib/os-release
-fi
+# This is now the transitional's postrm, and the divert it releases is the one the old
+# cutefish-release recorded. That record is normally gone before this runs: mori-release's
+# preinst hands the path over to itself, because dpkg-divert refuses a second owner for one
+# diverted path rather than adding a second record.
+#
+# Asking to remove a divert that is not there is an error, not a no-op, so the release is
+# guarded on the record's presence rather than run blindly - otherwise removing the
+# transitional after a migration fails, and on a fresh install of this package with no
+# preceding cutefish-release it fails too. On a system where the handover never happened the
+# record is still present and this is what stops the divert outliving its package.
+case "$1" in
+    remove|abort-install|disappear)
+        if dpkg-divert --list \
+           | grep -q '^diversion of /usr/lib/os-release to /usr/lib/os-release\.debian by cutefish-release$'; then
+            dpkg-divert --package cutefish-release --rename \
+                --divert /usr/lib/os-release.debian --remove /usr/lib/os-release
+        fi
+        ;;
+esac
+
+exit 0

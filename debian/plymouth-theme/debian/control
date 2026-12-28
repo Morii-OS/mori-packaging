@@ -1,18 +1,30 @@
-Source: cutefish-plymouth-theme
+Source: mori-plymouth-theme
 Section: misc
 Priority: optional
-Maintainer: Reion Wong <reionwong@gmail.com>
+# devel@morii-os.invalid is a placeholder, like PUBLISHED and BUCKET in the
+# workflows: Mori has no mailing address of its own yet, and .invalid is the
+# reserved TLD that says so rather than pointing somewhere that is not Mori's.
+# The owner replaces it when there is one; until then it must not look real.
+Maintainer: Mori OS <devel@morii-os.invalid>
 Build-Depends: debhelper-compat (= 13)
 Standards-Version: 4.7.2
 Rules-Requires-Root: no
-Homepage: https://github.com/cutefishos/plymouth-theme
+Homepage: https://github.com/Morii-OS/mori-boot-theme
 
-Package: cutefish-plymouth-theme
+Package: mori-plymouth-theme
 Architecture: all
 Depends: plymouth,
          plymouth-label,
          ${misc:Depends}
-Description: Cutefish boot splash and boot menu themes
- The Plymouth boot splash of Cutefish: the logo on a dark background with a
- password prompt, and a plain text theme for consoles without graphics. Also
- the GRUB theme, which shows the boot menu entries on the same background.
+Provides: cutefish-plymouth-theme (= ${binary:Version})
+Replaces: cutefish-plymouth-theme
+Breaks: cutefish-plymouth-theme
+Description: Mori OS boot splash and boot menu themes
+ The Plymouth boot splash of Mori OS: the Mori Bloom on a dark field, with the
+ passphrase prompt below it and a hairline progress bar between the two. The
+ bloom is the one place the symbol appears in colour; everywhere else on the
+ desktop it is monochrome.
+ .
+ Also the GRUB boot menu theme, which puts the same flower and the same field
+ behind the list of entries, so the machine says Mori from the first screen it
+ draws and not only from the first screen Debian draws.

@@ -1,0 +1,632 @@
+#!/usr/bin/python3
+"""mori-update-service — the D-Bus face of the updater, for Mori Settings.
+
+Mori Settings shows update state and starts updates, so it has to ask something
+that exists. This program is that something: it owns org.mori.Services on the
+system bus and answers with what the updater already knows. Three rules shape it:
+
+  one source of truth   The state comes from the status file that "mori-update run"
+                        writes after verifying InRelease with gpgv, and from the
+                        history file next to it. Nothing here parses an apt index or
+                        decides whether a signature may be believed, so the page
+                        cannot show a verdict the command line contradicts.
+  no operation it cannot do   The methods are the commands that exist: refresh,
+                        check, apply, reboot, and the daily timer on and off. Undoing
+                        an installation after a reboot, or switching to a second root,
+                        is not offered, because this layout - one ext4 root, no
+                        snapshots, no A/B - cannot provide it.
+  the caller is not root   The service runs as root, so a method that changes the
+                        system asks polkit about the caller rather than assuming the
+                        caller's rights are its own. Without polkit on the bus only
+                        uid 0 gets through; an updater that waved callers past a
+                        missing authorisation helper would have no authorisation.
+
+The work is done by running /usr/sbin/mori-update rather than by importing it. The
+updater is one script whose engine debian/ci/test-mori-update.sh exercises against
+fixture trees; an adapter that shells out to it inherits that testing instead of
+keeping a second copy of the logic that can drift. Every path and helper is
+overridable from the environment so a test under dbus-run-session can point this at
+a fake updater, a fake systemctl and a fake polkit.
+"""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+
+from dasbus.connection import SessionMessageBus, SystemMessageBus
+from dasbus.error import ErrorMapper, ErrorRule
+from dasbus.loop import EventLoop
+from dasbus.server.interface import accepts_additional_arguments, dbus_interface
+from dasbus.server.template import InterfaceTemplate
+from dasbus.signal import Signal
+from dasbus.typing import Bool, Dict, Int, List, Str, Tuple, UInt32, Variant
+
+BUS_NAME = 'org.mori.Services'
+OBJECT_PATH = '/org/mori/Services/SoftwareUpdate'
+INTERFACE = 'org.mori.Services.SoftwareUpdate'
+
+DBUS_SERVICE = 'org.freedesktop.DBus'
+DBUS_PATH = '/org/freedesktop/DBus'
+POLKIT_SERVICE = 'org.freedesktop.PolicyKit1'
+POLKIT_PATH = '/org/freedesktop/PolicyKit1/Authority'
+
+# The states Mori Settings draws. "" means nothing has been read yet, which is a
+# reason for the page to ask, not a state the updater itself reports.
+STATES = ('', 'checking', 'up-to-date', 'available', 'updating', 'restart', 'error')
+
+# The methods that change the system, and the polkit action each one consults. A
+# policy file of the same name is shipped with the package.
+ACTIONS = {
+    'update': 'org.mori.services.softwareupdate.install',
+    'cancel': 'org.mori.services.softwareupdate.cancel',
+    'restart': 'org.mori.services.softwareupdate.restart',
+    'setAutomatic': 'org.mori.services.softwareupdate.configure',
+}
+
+
+class Denied(Exception):
+    """The caller may not have this done. A D-Bus error, not a traceback."""
+
+    DBUS_ERROR = 'org.mori.Services.Error.NotAuthorized'
+
+
+def env(name, default=''):
+    """An override a test sets. An installed system leaves every one unset."""
+    return os.environ.get(name, '') or default
+
+
+def read_os_release(path):
+    """The NAME/VERSION fields of an os-release file."""
+    out = {}
+    try:
+        with open(path, encoding='utf-8', errors='replace') as handle:
+            for line in handle:
+                key, sep, value = line.strip().partition('=')
+                if sep and key:
+                    out[key] = value.strip('"').strip("'")
+    except OSError:
+        pass
+    return out
+
+
+def process_start_time(pid):
+    """When a process began, in microseconds since boot.
+
+    polkit wants a process identified by pid *and* start time, because a pid can be
+    reused and a stale start time would authorise the wrong process. This is the same
+    answer sd_pid_get_start_time gives, worked out from /proc: the kernel reports a
+    process start in clock ticks since boot, and /proc/uptime says how far the boot
+    has run.
+    """
+    try:
+        with open('/proc/uptime', encoding='ascii') as handle:
+            uptime = float(handle.read().split()[0])
+        with open('/proc/%d/stat' % pid, encoding='ascii', errors='replace') as handle:
+            fields = handle.read().rsplit(') ', 1)[1].split()
+        ticks = int(fields[19])
+        hz = os.sysconf('SC_CLK_TCK') or 100
+        return int((uptime - ticks / float(hz)) * 1000000)
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def format_size(count):
+    """Bytes in the units the updater's own output uses."""
+    for unit in ('B', 'KiB', 'MiB', 'GiB'):
+        if count < 1024 or unit == 'GiB':
+            return '%d %s' % (count, unit) if unit == 'B' else '%.1f %s' % (count, unit)
+        count /= 1024.0
+
+
+class Updater:
+    """The state and the operations. The interface class below puts them on a bus."""
+
+    def __init__(self, connection):
+        self.connection = connection
+        self.bin = env('MORI_UPDATE_BIN', '/usr/sbin/mori-update')
+        self.systemctl = env('MORI_SYSTEMCTL', '/usr/bin/systemctl')
+        self.os_release = env('MORI_OS_RELEASE', '/etc/os-release')
+        self.dpkg = env('MORI_DPKG_QUERY', '/usr/bin/dpkg-query')
+        self.config_path = env('MORI_UPDATE_CONFIG', '/etc/mori-update/config.json')
+
+        self.state = ''
+        self.pending = []
+        self.phase = 'downloading'
+        self.progress = -1
+        self.can_cancel = False
+        self.error = ''
+        self.last_check = ''
+        self.archive = ''
+        self.suite = ''
+        self.architecture = ''
+        self.fingerprint = ''
+        self.signer = ''
+        self.key_expires = ''
+        self.bytes = 0
+        self.product = ''
+        self.version = ''
+        self.updater_version = ''
+        self.index_sha256 = ''
+        self.restart_needed = False
+        self.automatic = False
+        self.history = []
+        self.recovery = ''
+
+        self.status_file = '/var/lib/mori-update/status.json'
+        self.history_file = '/var/lib/mori-update/history.jsonl'
+        self.notes = []
+
+        self.changed = Signal()
+        self._lock = threading.Lock()
+        self._job = None
+
+    # --- reporting -------------------------------------------------------
+
+    def emit(self):
+        """Say what changed. Marshalled to the loop, because the worker thread
+        that reads the updater's output is not the thread that owns the bus."""
+        from gi.repository import GLib
+        GLib.idle_add(self.changed.emit)
+
+    # --- reading ---------------------------------------------------------
+
+    def load_paths(self):
+        """Only the two files the page shows. Everything else is the updater's."""
+        try:
+            with open(self.config_path, encoding='utf-8') as handle:
+                loaded = json.load(handle)
+            if isinstance(loaded, dict):
+                self.status_file = loaded.get('status_file') or self.status_file
+                self.history_file = loaded.get('history') or self.history_file
+        except (OSError, ValueError):
+            pass
+
+    def current_boot(self):
+        try:
+            with open('/proc/sys/kernel/random/boot_id', encoding='ascii') as handle:
+                return handle.read().strip()
+        except OSError:
+            return ''
+
+    def read_status(self):
+        """The status file. A missing one is a system that has not checked yet."""
+        self.load_paths()
+        try:
+            with open(self.status_file, encoding='utf-8') as handle:
+                payload = json.load(handle)
+        except (OSError, ValueError):
+            return False
+        if not isinstance(payload, dict):
+            return False
+        status = payload.get('status', '')
+        self.pending = [(str(row.get('package', '')), str(row.get('from', '')),
+                         str(row.get('to', '')), UInt32(int(row.get('size', 0) or 0)))
+                        for row in (payload.get('pending') or []) if isinstance(row, dict)]
+        self.bytes = int(payload.get('bytes', 0) or 0)
+        self.last_check = str(payload.get('time', ''))
+        self.archive = str(payload.get('archive', ''))
+        self.suite = str(payload.get('suite', ''))
+        self.architecture = str(payload.get('architecture', ''))
+        self.fingerprint = str(payload.get('fingerprint', ''))
+        self.signer = str(payload.get('signer', ''))
+        self.key_expires = str(payload.get('key_expires', ''))
+        self.index_sha256 = str(payload.get('index_sha256', ''))
+        self.notes = [str(note) for note in (payload.get('notes') or [])]
+        # A check or an install in progress owns the state; the file must not
+        # overwrite it with the answer from before it started.
+        if self.state not in ('checking', 'updating'):
+            self.state = {'available': 'available', 'up-to-date': 'up-to-date'}.get(status, 'error') \
+                if status else ''
+            if status in ('blocked', 'error', 'no-archive'):
+                self.error = '\n'.join(self.notes) or 'the archive gave no usable answer'
+            elif status in ('available', 'up-to-date'):
+                self.error = ''
+        return True
+
+    def read_identity(self):
+        """What the system says it is, and which updater is installed."""
+        release = read_os_release(self.os_release)
+        self.product = release.get('PRETTY_NAME') or release.get('NAME') or ''
+        # VERSION_ID is the number; VERSION is the number plus the codename, which is
+        # the os-release Mori ships and not what a page wants to print as a version.
+        self.version = release.get('VERSION_ID') or release.get('VERSION') or ''
+        self.updater_version = self._text([self.dpkg, '-W', '-f', '${Version}', 'mori-update'])
+
+    def read_history(self):
+        """The last few records, newest first, plus whether one of them waits for a reboot."""
+        self.load_paths()
+        rows = []
+        restart = False
+        try:
+            with open(self.history_file, encoding='utf-8') as handle:
+                lines = handle.read().splitlines()
+        except OSError:
+            lines = []
+        boot = self.current_boot()
+        for line in lines[-6:]:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(record, dict):
+                continue
+            names = record.get('packages') or []
+            detail = '%d package(s), %s' % (len(names), format_size(int(record.get('bytes', 0) or 0)))
+            rows.append((str(record.get('id', '')), str(record.get('started', '')),
+                         str(record.get('status', '')), detail))
+            # The updater records the boot it applied in. A record from an earlier
+            # boot has not been running since, which is as much as this layout knows.
+            if record.get('action') == 'apply' and record.get('status') == 'ok' \
+                    and record.get('boot_id') and boot and record.get('boot_id') != boot:
+                restart = True
+        self.history = list(reversed(rows))
+        self.restart_needed = restart
+        if restart and self.state in ('up-to-date', 'available', ''):
+            self.state = 'restart'
+
+    def read_recovery(self):
+        """The recovery path in the updater's own words, not a claim invented here."""
+        text = self._text([self.bin, 'boot'])
+        self.recovery = '\n'.join(text.splitlines()[:6]) if text else ''
+
+    def read_automatic(self):
+        state = self._text([self.systemctl, 'is-enabled', 'mori-update.timer'])
+        self.automatic = bool(state) and state.splitlines()[-1].strip() == 'enabled'
+
+    def _text(self, argv):
+        try:
+            result = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, timeout=60, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return ''
+        return result.stdout.decode('utf-8', 'replace').strip()
+
+    def refresh(self):
+        """Every read-only answer, then one notification."""
+        with self._lock:
+            self.read_status()
+            self.read_identity()
+            self.read_history()
+            self.read_automatic()
+            if self.state != 'updating':
+                self.read_recovery()
+        self.emit()
+
+    # --- authorisation ---------------------------------------------------
+
+    def caller_uid(self, sender):
+        """The uid of whoever called, asked of the bus rather than of the caller."""
+        if sender is None:
+            return os.getuid()
+        try:
+            return int(self.connection.get_proxy(DBUS_SERVICE, DBUS_PATH)
+                       .GetConnectionUnixUser(sender))
+        except Exception:                                   # noqa: BLE001 - see below
+            return os.getuid()
+
+    def polkit_allows(self, sender, action):
+        """None if there is no polkit to ask, otherwise its answer.
+
+        The subject is the caller's process, which polkit turns into a session and an
+        active-local check; the service's own privileges are deliberately not the
+        question. A refusal is returned as False and is obeyed for root too, because
+        the shipped policy is what says who may do what.
+        """
+        if sender is None:
+            return None
+        try:
+            dbus = self.connection.get_proxy(DBUS_SERVICE, DBUS_PATH)
+            pid = int(dbus.GetConnectionUnixProcessID(sender))
+            authority = self.connection.get_proxy(POLKIT_SERVICE, POLKIT_PATH)
+            # polkit's subject is a{sv}, so every value is a variant. Passing a plain
+            # int is a type error on the wire, which is exactly the failure that would
+            # leave the service answering "no polkit" and falling back to uid 0.
+            subject = ('unix-process', {'pid': Variant('u', pid),
+                                        'start-time': Variant('t', process_start_time(pid))})
+            verdict = authority.CheckAuthorization(subject, (action, {}), UInt32(0))
+        except Exception as error:                          # noqa: BLE001
+            if env('MORI_DBUS_DEBUG'):
+                with open(env('MORI_DBUS_DEBUG'), 'a', encoding='utf-8') as handle:
+                    handle.write('%r\n' % (error,))
+            return None
+        try:
+            return bool(verdict[0])
+        except (TypeError, IndexError):
+            return None
+
+    def authorize(self, action, sender):
+        allowed = self.polkit_allows(sender, ACTIONS[action])
+        if allowed is True:
+            return
+        if allowed is False:
+            raise Denied('%s was refused for this user' % ACTIONS[action])
+        if self.caller_uid(sender) == 0:
+            return
+        raise Denied('no polkit authority on this bus, and %s needs root' % ACTIONS[action])
+
+    # --- operations ------------------------------------------------------
+
+    def _argv(self, *args):
+        if os.path.exists(self.config_path):
+            return [self.bin, '--config', self.config_path] + list(args)
+        return [self.bin] + list(args)
+
+    def _start(self, name, argv, phase):
+        """Run one updater command in a thread. Only one at a time."""
+        if self._job is not None:
+            raise Denied('the updater is already working')
+        self.phase = phase
+        self.progress = -1
+        self.can_cancel = name == 'apply'
+        self.error = ''
+        self.state = 'checking' if name == 'check' else 'updating'
+        self.emit()
+        threading.Thread(target=self._work, args=(name, argv), daemon=True).start()
+
+    def _work(self, name, argv):
+        output = []
+        code = 127
+        try:
+            process = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                       text=True, bufsize=1, start_new_session=True)
+            self._job = process
+            self.emit()
+            for line in process.stdout:
+                output.append(line.rstrip())
+                self._absorb(line)
+                self.emit()
+            code = process.wait()
+        except OSError as error:
+            output.append(str(error))
+        self._job = None
+        self._finish(name, code, output)
+
+    def _absorb(self, line):
+        """The updater's own progress lines, mapped without inventing percentages."""
+        if line.startswith('Downloading'):
+            self.phase = 'downloading'
+        elif line.startswith('Installing'):
+            self.phase = 'installing'
+
+    def _finish(self, name, code, output):
+        with self._lock:
+            self.can_cancel = False
+            self.progress = -1
+            # Let the file the command just wrote decide the state. read_status
+            # deliberately does not overwrite a state that is still working, so the
+            # marker has to be lifted here rather than worked around there.
+            self.state = ''
+            self.read_status()
+            if name == 'apply':
+                self.read_history()
+            if code == 0 or (name == 'check' and code in (0, 2) and self.state != 'error'):
+                if name == 'apply':
+                    self.state = 'restart' if self.restart_needed else 'up-to-date'
+                self.error = ''
+            else:
+                self.state = 'error'
+                self.error = '\n'.join(output[-12:]) or ('the check failed' if name == 'check'
+                                                         else 'mori-update failed')
+        self.emit()
+
+    def check(self, sender):
+        self._start('check', self._argv('check', '--json'), 'downloading')
+
+    def update(self, sender):
+        self.authorize('update', sender)
+        with self._lock:
+            self.read_status()
+            if not self.pending:
+                raise Denied('nothing is pending, so there is nothing to install')
+        self._start('apply', self._argv('apply', '--yes'), 'downloading')
+
+    def cancel(self, sender):
+        self.authorize('cancel', sender)
+        process = self._job
+        if process is None:
+            return
+        if self.phase != 'downloading':
+            raise Denied('the packages are being installed; interrupting that leaves '
+                         'dpkg for somebody to configure by hand')
+        try:
+            os.killpg(os.getpgid(process.pid), signal.SIGTERM)
+        except OSError:
+            pass
+
+    def restart(self, sender):
+        self.authorize('restart', sender)
+        self._text([self.systemctl, 'reboot'])
+
+    def set_automatic(self, enabled, sender):
+        self.authorize('setAutomatic', sender)
+        argv = [self.systemctl, 'enable' if enabled else 'disable',
+                '--now', 'mori-update.timer']
+        try:
+            result = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, timeout=60, check=False)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise Denied('%s could not run: %s' % (self.systemctl, error))
+        if result.returncode != 0:
+            raise Denied('mori-update.timer refused: %s'
+                         % result.stdout.decode('utf-8', 'replace').strip())
+        with self._lock:
+            self.read_automatic()
+        self.emit()
+
+
+@dbus_interface(INTERFACE)
+class SoftwareUpdateInterface(InterfaceTemplate):
+    """The published shape of the updater. Mori Settings reads these names."""
+
+    def connect_signals(self):
+        super().connect_signals()
+        for name in ('State', 'Pending', 'Phase', 'Progress', 'CanCancel', 'Error',
+                     'LastCheck', 'Archive', 'Suite', 'Architecture', 'Fingerprint',
+                     'Signer', 'KeyExpires', 'Bytes', 'Product', 'Version',
+                     'UpdaterVersion', 'IndexSha256', 'RestartNeeded', 'Automatic',
+                     'History', 'Recovery'):
+            self.watch_property(name, self.implementation.changed)
+
+    @property
+    def State(self) -> Str:
+        return self.implementation.state
+
+    @property
+    def Pending(self) -> List[Tuple[Str, Str, Str, UInt32]]:
+        return self.implementation.pending
+
+    @property
+    def Phase(self) -> Str:
+        return self.implementation.phase
+
+    @property
+    def Progress(self) -> Int:
+        return self.implementation.progress
+
+    @property
+    def CanCancel(self) -> Bool:
+        return self.implementation.can_cancel
+
+    @property
+    def Error(self) -> Str:
+        return self.implementation.error
+
+    @property
+    def LastCheck(self) -> Str:
+        return self.implementation.last_check
+
+    @property
+    def Archive(self) -> Str:
+        return self.implementation.archive
+
+    @property
+    def Suite(self) -> Str:
+        return self.implementation.suite
+
+    @property
+    def Architecture(self) -> Str:
+        return self.implementation.architecture
+
+    @property
+    def Fingerprint(self) -> Str:
+        return self.implementation.fingerprint
+
+    @property
+    def Signer(self) -> Str:
+        return self.implementation.signer
+
+    @property
+    def KeyExpires(self) -> Str:
+        return self.implementation.key_expires
+
+    @property
+    def Bytes(self) -> UInt32:
+        return UInt32(self.implementation.bytes)
+
+    @property
+    def Product(self) -> Str:
+        return self.implementation.product
+
+    @property
+    def Version(self) -> Str:
+        return self.implementation.version
+
+    @property
+    def UpdaterVersion(self) -> Str:
+        return self.implementation.updater_version
+
+    @property
+    def IndexSha256(self) -> Str:
+        return self.implementation.index_sha256
+
+    @property
+    def RestartNeeded(self) -> Bool:
+        return self.implementation.restart_needed
+
+    @property
+    def Automatic(self) -> Bool:
+        return self.implementation.automatic
+
+    @property
+    def History(self) -> List[Tuple[Str, Str, Str, Str]]:
+        return self.implementation.history
+
+    @property
+    def Recovery(self) -> Str:
+        return self.implementation.recovery
+
+    # Reading is open to any caller, which is what the bus policy says; Refresh
+    # re-reads files, so it changes nothing and asks polkit about nobody.
+    def Refresh(self) -> None:
+        self.implementation.refresh()
+
+    @accepts_additional_arguments
+    def Check(self, **info) -> None:
+        self.implementation.check(info['call_info']['sender'])
+
+    @accepts_additional_arguments
+    def Update(self, **info) -> None:
+        self.implementation.update(info['call_info']['sender'])
+
+    @accepts_additional_arguments
+    def Cancel(self, **info) -> None:
+        self.implementation.cancel(info['call_info']['sender'])
+
+    @accepts_additional_arguments
+    def Restart(self, **info) -> None:
+        self.implementation.restart(info['call_info']['sender'])
+
+    @accepts_additional_arguments
+    def SetAutomatic(self, enabled: Bool, **info) -> None:
+        self.implementation.set_automatic(bool(enabled), info['call_info']['sender'])
+
+
+def own_name(connection, name):
+    """Ask for the bus name, and say no if somebody else has it.
+
+    dasbus moved this between releases - register_service raises, request_name
+    answers - and the package depends on whatever the distribution ships, so both
+    are tried rather than assuming.
+    """
+    if hasattr(connection, 'request_name'):
+        return bool(connection.request_name(name))
+    try:
+        connection.register_service(name)
+        return True
+    except Exception:                                          # noqa: BLE001
+        return False
+
+
+def make_bus():
+    """The system bus, or the one dbus-run-session made when a test asks."""
+    mapper = ErrorMapper()
+    mapper.add_rule(ErrorRule(Denied, Denied.DBUS_ERROR))
+    return (SessionMessageBus if env('MORI_DBUS_SESSION') else SystemMessageBus)(
+        error_mapper=mapper)
+
+
+def main():
+    connection = make_bus()
+    impl = Updater(connection)
+    impl.refresh()
+    connection.publish_object(OBJECT_PATH, SoftwareUpdateInterface(impl))
+    if not own_name(connection, BUS_NAME):
+        print('%s is already owned' % BUS_NAME, file=sys.stderr)
+        return 1
+    loop = EventLoop()
+
+    def stop(*_args):
+        loop.quit()
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, stop)
+    loop.run()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

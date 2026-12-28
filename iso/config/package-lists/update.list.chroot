@@ -1,0 +1,15 @@
+# Updating an installed system.
+#
+# mori-archive-keyring is the key that authenticates the archive Mori builds; it is a
+# separate package because the key has to outlive the updater that reads it, and because
+# rotating a key means shipping a new version of the keyring, which is how a machine
+# learns the next key before the current one expires (docs/APT-KEY-CUSTODY.md).
+#
+# mori-update is the part that decides whether the archive may be believed, installs
+# what it offers when asked, and remembers what it did. Installing it enables a daily
+# check; it changes nothing on its own.
+#
+# Both come from the Mori archive named by MORI_APT_LINE, so an image whose build did not
+# configure that archive fails here rather than producing a system that cannot update.
+mori-archive-keyring
+mori-update

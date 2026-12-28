@@ -1,7 +1,7 @@
 Source: cutefish-computer-use
 Section: utils
 Priority: optional
-Maintainer: Reion Wong <reionwong@gmail.com>
+Maintainer: Mori OS <devel@morii-os.invalid>
 Build-Depends: debhelper-compat (= 13),
                cargo,
                rustc,
@@ -21,14 +21,14 @@ Build-Depends: debhelper-compat (= 13),
                librust-wayland-scanner-dev (>= 0.31)
 Standards-Version: 4.7.2
 Rules-Requires-Root: no
-Homepage: https://github.com/cutefishos/cutefish-computer-use
+Homepage: https://github.com/Morii-OS/mori-computer-use
 
 Package: cutefish-computer-use
 Architecture: any
 Depends: cutefish-compositor,
          ${misc:Depends},
          ${shlibs:Depends}
-Description: Cutefish desktop control for agent apps
- An MCP server that lets agent apps see the Cutefish desktop and use its
+Description: Mori desktop control for agent apps
+ An MCP server that lets agent apps see the Mori desktop and use its
  pointer and keyboard once the user allows it. The compositor asks the user
  for consent and can stop the agent at any time.

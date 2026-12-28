@@ -1,0 +1,9 @@
+# D-Bus activation for the updater's interface. An installed Mori system runs
+# systemd, and dbus-daemon prefers the unit named by SystemdService; Exec is the
+# answer for a system that has a bus but no systemd, which is what the chroot
+# tests are. Both start the same program as root, because "apply" needs root.
+[D-BUS Service]
+Name=org.mori.Services
+Exec=/usr/lib/mori-update/mori-update-service
+SystemdService=mori-update-dbus.service
+User=root

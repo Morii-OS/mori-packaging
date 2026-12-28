@@ -1,7 +1,7 @@
 Source: cutefish-filemanager
 Section: devel
 Priority: optional
-Maintainer: Reion Wong <reionwong@gmail.com>
+Maintainer: Mori OS <devel@morii-os.invalid>
 Build-Depends: cmake,
                debhelper-compat (= 13),
                cutefish-toolkit,
@@ -21,7 +21,7 @@ Build-Depends: cmake,
                pkg-config,
                zlib1g-dev
 Standards-Version: 4.7.2
-Homepage: https://github.com/cutefishos/filemanager
+Homepage: https://github.com/Morii-OS/mori-files
 
 Package: cutefish-filemanager
 Architecture: any
@@ -33,6 +33,6 @@ Depends: udisks2,
          cutefish-framework,
          ${misc:Depends},
          ${shlibs:Depends}
-Description: CutefishOS File Manager
+Description: Mori OS file manager
  Browse folders, manage files and removable drives, and display files
  on the desktop.

@@ -1,1 +1,26 @@
 /out/
+
+# Build output, never source. A .deb or .tar.xz committed by accident cannot be taken out
+# of the repository again without rewriting history, which this project does not do.
+*.deb
+*.udeb
+*.dsc
+*.tar.xz
+*.changes
+*.buildinfo
+
+# What dpkg-buildpackage leaves inside each package's own debian/ directory: the staging
+# helpers and the unpacked tree named after the package. The staged trees are listed by name
+# rather than by a wildcard, because debian/*/debian/*/ would also swallow debian/source/,
+# which carries the 3.0 (quilt) format and must stay tracked.
+debian/*/debian/.debhelper/
+debian/*/debian/debhelper-build-stamp
+debian/*/debian/files
+debian/*/debian/*.substvars
+debian/*/debian/*.debhelper
+debian/mori-update/debian/mori-update/
+debian/mori-archive-keyring/debian/mori-archive-keyring/
+
+# mori-update is a Python script; running it leaves a bytecode cache beside the source.
+__pycache__/
+*.pyc

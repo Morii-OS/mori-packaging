@@ -1,0 +1,12 @@
+usr/sbin/mori-update
+usr/lib/mori-update/mori-update-service
+usr/lib/systemd/system/mori-update-dbus.service
+etc/mori-update/config.json
+usr/share/dbus-1/system-services/org.mori.Services.service
+usr/share/polkit-1/actions/org.mori.services.softwareupdate.policy
+etc/dbus-1/system.d/org.mori.Services.conf
+# The activation unit is shipped as a file in the tree rather than as
+# debian/mori-update.<name>.service: measured on a booted system, debhelper left
+# that file in debian/, the package shipped without it, and the bus answered
+# "Unit mori-update-dbus.service not found" to Mori Settings. tools/check-shipped.py
+# now fails the build if this line goes missing.

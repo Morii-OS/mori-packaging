@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!--
+  The four operations Mori Settings can ask for. Reading is not here, because
+  reading needs no permission; checking the archive is not here either, because
+  it changes nothing and the daily timer does it unattended already.
+
+  Anything that writes to the system asks for an administrator: this layout is a
+  single root with no snapshot and no A/B, so an install cannot be undone by
+  switching back, and the person who authorised it is the recovery plan.
+-->
+<policyconfig>
+  <vendor>Mori OS</vendor>
+  <vendor_url>https://github.com/Morii-OS</vendor_url>
+
+  <action id="org.mori.services.softwareupdate.install">
+    <description>Install the updates offered by the Mori OS archive</description>
+    <message>Installing packages changes the system, and an update cannot be undone without an administrator. Enter your password to continue.</message>
+    <icon_name>system-software-update</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/sbin/mori-update</annotate>
+  </action>
+
+  <action id="org.mori.services.softwareupdate.cancel">
+    <description>Stop the update that is running</description>
+    <message>Enter your password to stop the update that is running.</message>
+    <icon_name>process-stop</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.mori.services.softwareupdate.restart">
+    <description>Restart the computer</description>
+    <message>The applications close and the computer starts again. Enter your password to restart.</message>
+    <icon_name>system-reboot</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/systemctl</annotate>
+  </action>
+
+  <action id="org.mori.services.softwareupdate.configure">
+    <description>Turn the daily update check on or off</description>
+    <message>Turning the automatic check on or off changes what happens to this computer without asking. Enter your password to continue.</message>
+    <icon_name>preferences-system</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

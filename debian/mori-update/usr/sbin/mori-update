@@ -1,0 +1,1211 @@
+#!/usr/bin/python3
+"""mori-update — the updater of an installed Mori OS system.
+
+Mori OS is Debian with Mori's own packages on top, so the act of updating is
+apt's job. What this program adds is the parts apt leaves to the operator, and
+the reasons Mori OS has to be able to say what it did:
+
+  trust   It fetches the archive's InRelease itself and checks it with gpgv
+          against the keyring mori-archive-keyring installs, then reads the
+          pending set out of a Packages index whose hash appears inside that
+          signed file. apt's own verdict is not consulted: a single file under
+          /etc/apt can turn "unsigned" into "trusted", and an updater that
+          repeats apt's opinion verifies nothing.
+  scope   It only ever offers packages from the suite and architecture Mori
+          publishes, so an amd64 system is never handed an arm64 package or
+          another publisher's index.
+  record  Every run that changes the system appends one JSON line to
+          /var/lib/mori-update/history.jsonl naming the packages, the versions
+          before and after, the bytes, the key that signed the metadata and the
+          boot it happened in, and keeps the .deb files so the previous set can
+          go back in.
+  recovery  It never removes the package holding the running kernel. The
+          installer writes one ext4 root with no snapshotting, so the rollback
+          that exists is GRUB's list of installed kernels plus a package
+          downgrade; the updater protects the first and automates the second.
+
+Every path is a setting in a JSON config, which lets the test suite aim the same
+program at a fixture tree instead of at the system. Nothing here changes a
+system without --yes.
+"""
+
+import argparse
+import contextlib
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+DEFAULT_CONFIG = '/etc/mori-update/config.json'
+DEB822_SOURCES = '/etc/apt/sources.list.d/mori-os.sources'
+
+# apt must not stop to ask. A terminal is not attached and nothing reads a
+# question, so the frontend is told to fail instead.
+CHILD_ENV = {
+    'DEBIAN_FRONTEND': 'noninteractive',
+    'LC_ALL': 'C',
+    'PATH': '/usr/sbin:/usr/bin:/sbin:/bin',
+}
+
+# The state a desktop or a monitoring run reads. "no-archive" is a system with
+# no Mori source configured yet, which is the shipped-image state today and is
+# not the same thing as "up to date".
+STATUSES = ('up-to-date', 'available', 'blocked', 'error', 'no-archive')
+
+EXIT_OK = 0
+EXIT_FAILURE = 1
+EXIT_BLOCKED = 2
+
+# How many package lines "mori-update history" prints per record unless
+# --detail says otherwise. History is a log; the listing is meant to be read.
+HISTORY_DETAIL = 4
+
+
+class Failure(Exception):
+    """A reason the operator has to see, reported with a non-zero exit."""
+
+
+class Blocked(Failure):
+    """A reason nothing can be installed until a person changes something."""
+
+
+def now():
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+
+
+def run(argv, env=None):
+    """Runs argv with a minimal environment and returns the CompletedProcess."""
+    merged = dict(CHILD_ENV)
+    # Only what apt and dpkg are documented to read is inherited. Passing
+    # os.environ through would let an APT_CONFIG, LD_PRELOAD or DPKG_OPTS in the
+    # caller's shell change what gets installed by a command that asked for none
+    # of them.
+    for key in ('LANG', 'LANGUAGE', 'TMPDIR'):
+        if key in os.environ:
+            merged[key] = os.environ[key]
+    if env:
+        merged.update(env)
+    return subprocess.run(argv, env=merged, text=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT)
+
+
+def fetch(url, timeout=30):
+    """Reads a URL or a file:// path, returning bytes."""
+    if url.startswith('file:'):
+        path = urllib.request.url2pathname(url[5:]) if '//' in url[:12] \
+            else urllib.request.url2pathname(url[len('file:'):])
+        with open(path, 'rb') as handle:
+            return handle.read()
+    with urllib.request.urlopen(url, timeout=timeout) as response:
+        return response.read()
+
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest().upper()
+
+
+def sha256_file(path, chunk=1 << 20):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as handle:
+        while True:
+            block = handle.read(chunk)
+            if not block:
+                return digest.hexdigest().upper()
+            digest.update(block)
+
+
+def boot_id():
+    try:
+        with open('/proc/sys/kernel/random/boot_id') as handle:
+            return handle.read().strip()
+    except OSError:
+        return ''
+
+
+def running_kernel():
+    return os.uname().release
+
+
+def version_newer(candidate, current):
+    """dpkg's own ordering, because Mori's versions are git snapshots."""
+    result = run(['dpkg', '--compare-versions', candidate, 'gt', current])
+    if result.returncode not in (0, 1):
+        raise Failure('dpkg --compare-versions failed: %s' % result.stdout.strip())
+    return result.returncode == 0
+
+
+class Config:
+    DEFAULTS = {
+        # What Mori publishes: one suite, amd64 only. A system is told the scope
+        # here rather than inferring it, so an index that arrives for another
+        # architecture is refused instead of installed.
+        'suite': 'trixie-nightly',
+        'architecture': 'amd64',
+        'component': 'main',
+        'origin': 'Mori OS',
+        'label': 'Mori OS',
+        'sources': DEB822_SOURCES,
+        'keyring': '/usr/share/keyrings/mori-os-archive-keyring.gpg',
+        'fingerprint_file': '/usr/share/mori/archive/fingerprint',
+        'subkey_fingerprint_file': '/usr/share/mori/archive/subkey-fingerprint',
+        'keyid_file': '/usr/share/mori/archive/keyid',
+        'subkey_id_file': '/usr/share/mori/archive/subkey-id',
+        'expires_file': '/usr/share/mori/archive/expires',
+        'state_dir': '/var/lib/mori-update',
+        # The dpkg database that says what is installed. It is a setting so a test
+        # can ask "what would this system update if it were running version X"
+        # against a copied database instead of against the machine. apt is not
+        # redirected by it: only the read of the installed set is.
+        'admindir': '/var/lib/dpkg',
+        'history': '/var/lib/mori-update/history.jsonl',
+        'status_file': '/var/lib/mori-update/status.json',
+        'retain_dir': '/var/lib/mori-update/retain',
+        'lock': '/run/lock/mori-update.lock',
+        'cache_archives': '/var/cache/apt/archives',
+        # How many past sets of .deb files stay for a rollback, and how many
+        # history records the default listing prints.
+        'retain_sets': 3,
+        'history_limit': 20,
+        # Packages an update may never take away. The package holding the
+        # running kernel is added to this at run time.
+        'never_remove': ['linux-image-amd64', 'mori-archive-keyring',
+                         'mori-update', 'initramfs-tools', 'grub-pc'],
+    }
+
+    def __init__(self, path=None, overrides=None):
+        self.path = path
+        self.values = dict(self.DEFAULTS)
+        if path and os.path.exists(path):
+            try:
+                with open(path) as handle:
+                    loaded = json.load(handle)
+            except (OSError, ValueError) as error:
+                raise Failure('%s is not readable: %s' % (path, error))
+            if not isinstance(loaded, dict):
+                raise Failure('%s does not hold a JSON object' % path)
+            unknown = sorted(set(loaded) - set(self.DEFAULTS))
+            if unknown:
+                raise Failure('%s names settings this mori-update does not know: %s'
+                              % (path, ', '.join(unknown)))
+            self.values.update(loaded)
+        if overrides:
+            self.values.update(overrides)
+
+    def __getitem__(self, key):
+        return self.values[key]
+
+    def as_dict(self):
+        return dict(self.values)
+
+
+@contextlib.contextmanager
+def exclusive_lock(path):
+    """One updater at a time, because two apt runs can corrupt each other."""
+    directory = os.path.dirname(path)
+    if directory and not os.path.isdir(directory):
+        os.makedirs(directory, mode=0o755, exist_ok=True)
+    handle = open(path, 'a+')
+    try:
+        import fcntl
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Blocked('another mori-update holds %s' % path)
+        yield handle
+    finally:
+        handle.close()
+
+
+def read_deb822(path):
+    """Yields stanzas of "Field: value" from a deb822 file."""
+    with open(path) as handle:
+        return list(stanzas(handle.read()))
+
+
+def stanzas(text):
+    for block in text.split('\n\n'):
+        stanza = {}
+        for line in block.splitlines():
+            if not line.strip() or line.startswith('#'):
+                continue
+            key, sep, value = line.partition(':')
+            if not sep:
+                continue
+            name, _, option = key.partition('(')
+            stanza.setdefault(name.strip().upper(), []).append(value.strip())
+            if option:
+                stanza.setdefault('OPTION ' + name.strip().upper(), []).append(
+                    (option.rstrip(') ').strip(), value.strip()))
+        if stanza:
+            yield stanza
+
+
+def first(stanza, field, default=''):
+    # stanzas() stores every field name upper-cased, because deb822 field names are
+    # case-insensitive and apt-ftparchive and the ISO's own sources file do not
+    # agree on how they are spelled. Lookups are therefore upper-cased here rather
+    # than at each call site, where a "Package" written against a stored "PACKAGE"
+    # would read as absent and an empty pending list looks like being up to date.
+    values = stanza.get(field.upper()) or []
+    return values[0] if values else default
+
+
+def option(stanza, field, name, default=None):
+    for key, value in stanza.get('OPTION ' + field.upper(), []):
+        if key.lower() == name.lower():
+            return value
+    return default
+
+
+class Source:
+    """One Mori archive as an installed system is configured to know it."""
+
+    def __init__(self, url, suite, component, architectures, signed_by):
+        self.url = url.rstrip('/')
+        self.suite = suite
+        self.component = component
+        self.architectures = architectures
+        self.signed_by = signed_by
+
+    @property
+    def dists(self):
+        return '%s/dists/%s' % (self.url, self.suite)
+
+    def __repr__(self):
+        return 'Source(%s %s %s arch=%s signed-by=%s)' % (
+            self.url, self.suite, self.component, ','.join(self.architectures),
+            self.signed_by)
+
+
+def sources_from(path, config):
+    """The deb822 sources in `path` that name the configured suite."""
+    if not os.path.exists(path):
+        return []
+    found = []
+    for stanza in read_deb822(path):
+        if first(stanza, 'TYPES', 'deb').split() != ['deb']:
+            continue
+        suite = first(stanza, 'SUITES') or first(stanza, 'SUITE')
+        if suite != config['suite']:
+            continue
+        architectures = (option(stanza, 'ARCHITECTURES', None)
+                         or first(stanza, 'ARCHITECTURES', '')).split()
+        for url in first(stanza, 'URIS', first(stanza, 'URI')).split():
+            found.append(Source(
+                url=url,
+                suite=suite,
+                component=first(stanza, 'COMPONENTS', config['component']),
+                architectures=architectures,
+                signed_by=first(stanza, 'SIGNED-BY', option(stanza, 'SIGNED-BY', '') or '')))
+    return found
+
+
+class Metadata:
+    """The signed index of one source, read at run time."""
+
+    def __init__(self, source, config):
+        self.source = source
+        self.config = config
+        self.path = 'main/binary-%s/Packages' % config['architecture']
+        self.release = None
+        self.signer = ''
+        self.checksums = {}
+        self.packages_sha = ''
+        self.offers = {}
+        self.expires = 0
+
+    def load(self):
+        self._release()
+        self._signature()
+        self._index()
+        self._offers()
+        return self
+
+    def _release(self):
+        try:
+            self.release = fetch(self.source.dists + '/InRelease')
+        except (OSError, urllib.error.URLError) as error:
+            raise Blocked('cannot read %s/dists/%s/InRelease: %s'
+                          % (self.source.url, self.source.suite, error))
+
+    def _signature(self):
+        if not os.path.exists(self.config['keyring']):
+            raise Blocked('no keyring at %s; is mori-archive-keyring installed?'
+                          % self.config['keyring'])
+        with tempfile.TemporaryDirectory(prefix='mori-update-') as home:
+            os.chmod(home, 0o700)
+            path = os.path.join(home, 'InRelease')
+            with open(path, 'wb') as handle:
+                handle.write(self.release)
+            # --status-fd is not decoration. Measured on gnupg 2.2.27, gpgv exits 0 and
+            # prints "Good signature" for a key that has been revoked and for a key that
+            # has expired: the exit code answers "did the signature compute", which is not
+            # the question an updater is asking. The machine-readable statuses are the only
+            # place REVKEYSIG and EXPKEYSIG appear, and those are exactly the two cases
+            # where a signature that computes is the one that must not be believed. apt
+            # reads the same statuses and refuses; this is what makes Mori agree with it.
+            result = run(['gpgv', '--homedir', home, '--keyring', self.config['keyring'],
+                          '--status-fd', '1', path])
+        status = gpgv_statuses(result.stdout)
+        if 'REVKEYSIG' in status:
+            raise Blocked('%s/dists/%s/InRelease is signed by a REVOKED archive key (%s). '
+                          'Nothing from this archive will be installed: a revoked key means '
+                          'Mori retired it, so treat this archive as hostile until '
+                          'mori-archive-keyring says otherwise (%s).'
+                          % (self.source.url, self.source.suite, status['REVKEYSIG'],
+                             self.config['fingerprint_file']))
+        if 'EXPKEYSIG' in status:
+            raise Blocked('%s/dists/%s/InRelease is signed by an EXPIRED archive key (%s). '
+                          'Update mori-archive-keyring; the archive itself may be fine, but '
+                          'this system stops believing it at the expiry date on purpose.'
+                          % (self.source.url, self.source.suite, status['EXPKEYSIG']))
+        if result.returncode != 0 or 'VALIDSIG' not in status:
+            raise Blocked('%s/dists/%s/InRelease is not signed by the key in %s:\n%s'
+                          % (self.source.url, self.source.suite, self.config['keyring'],
+                             result.stdout.strip()))
+        self.signer = gpgv_signing_fingerprint(result.stdout)
+        # gpgv has already proved the signature came from a key inside the
+        # keyring file. Naming the key is the second half: if that file had been
+        # replaced by someone else's key, gpgv would still say good, and only the
+        # shipped fingerprint and subkey files show it is not Mori's key.
+        names = {read_name(self.config['fingerprint_file']),
+                 read_name(self.config['subkey_fingerprint_file']),
+                 read_name(self.config['keyid_file']),
+                 read_name(self.config['subkey_id_file'])}
+        names.discard('')
+        if not names:
+            raise Blocked('%s names no key this system was told about; reinstall '
+                          'mori-archive-keyring' % self.config['fingerprint_file'])
+        if self.signer not in names and not any(
+                name.endswith(self.signer[-16:]) for name in names if self.signer):
+            raise Blocked('%s is signed by %s, which is not the key this system '
+                          'ships (%s)' % (self.source.url, self.signer or 'a key '
+                                          'gpgv did not name', ', '.join(sorted(names))))
+        self.expires = read_expiry(self.config['expires_file'])
+        # The expiry date the keyring package recorded, checked here rather than left to
+        # gpgv: measured on gnupg 2.2.27 gpgv reports EXPKEYSIG but still exits 0, so the
+        # package's own date is what pins the deadline to the key an image shipped. Naming
+        # the key and the date is what tells an operator to update mori-archive-keyring
+        # rather than to re-publish the archive.
+        if self.expires and self.expires < time.time():
+            raise Blocked('the Mori archive key %s expired at %s. Update '
+                          'mori-archive-keyring; nothing from this archive will be '
+                          'installed with an expired key.'
+                          % (read_name(self.config['keyid_file']) or self.signer,
+                             time.strftime('%Y-%m-%dT%H:%M:%SZ',
+                                           time.gmtime(self.expires))))
+
+    def _index(self):
+        # The inner Release is the clearsigned text without its armour. The
+        # checksum block inside it is what binds a Packages file to the signature
+        # checked above, so the index is fetched and hashed against that block
+        # rather than read from whatever apt left in its own cache.
+        body = clearsigned_body(self.release.decode('utf-8', 'replace'))
+        self.checksums = {}
+        wanted_field = None
+        for line in body.splitlines():
+            match = re.match(r'^(MD5Sum|SHA1|SHA256|SHA512):\s*$', line.strip() or line)
+            if match:
+                wanted_field = match.group(1)
+                continue
+            if wanted_field == 'SHA256':
+                entry = re.match(r'^\s*([0-9a-f]{64})\s+(\d+)\s+(\S+)\s*$', line)
+                if entry:
+                    self.checksums[entry.group(3)] = entry.group(1).upper()
+                    continue
+            if line.strip() and not line.startswith(' '):
+                wanted_field = None
+        candidates = [self.path + '.xz', self.path + '.gz', self.path]
+        wanted = next((name for name in candidates if name in self.checksums), None)
+        if wanted is None:
+            raise Blocked('%s/dists/%s/InRelease names none of %s. Mori publishes '
+                          'the suite with apt-ftparchive, which writes all three; '
+                          'a signed index without one is not this archive.'
+                          % (self.source.url, self.source.suite, ', '.join(candidates)))
+        expected = self.checksums[wanted]
+        try:
+            data = fetch('%s/%s' % (self.source.dists, wanted))
+        except (OSError, urllib.error.URLError) as error:
+            raise Blocked('cannot fetch %s: %s' % (wanted, error))
+        self.packages_sha = sha256_bytes(data)
+        if self.packages_sha != expected:
+            raise Blocked('%s hashes to %s, the signed index says %s'
+                          % (wanted, self.packages_sha, expected))
+        self.raw_index = decompress(data, wanted)
+
+    def _offers(self):
+        for stanza in stanzas(self.raw_index.decode('utf-8', 'replace')):
+            name = first(stanza, 'Package')
+            version = first(stanza, 'Version')
+            digest = first(stanza, 'SHA256')
+            architecture = first(stanza, 'Architecture')
+            if not name or not version or not digest:
+                continue
+            if architecture not in ('all', self.config['architecture']):
+                continue
+            self.offers[name] = {
+                'package': name,
+                'version': version,
+                'sha256': digest.upper(),
+                'filename': first(stanza, 'Filename'),
+                'size': int(first(stanza, 'Size', '0') or 0),
+                'architecture': architecture,
+                'source': self.source.url,
+            }
+
+
+def read_name(path):
+    if not os.path.exists(path):
+        return ''
+    with open(path) as handle:
+        return handle.read().strip().upper()
+
+
+def read_expiry(path):
+    if not os.path.exists(path):
+        return 0
+    try:
+        with open(path) as handle:
+            return int(handle.read().strip() or 0)
+    except ValueError:
+        return 0
+
+
+def gpgv_statuses(output):
+    """The [GNUPG:] status lines gpgv wrote, as {CODE: remainder}.
+
+    gpgv merges its prose and its statuses onto one stream here, so the lines are picked
+    out by their marker rather than by assuming which descriptor they arrived on.
+    """
+    found = {}
+    for line in output.splitlines():
+        match = re.match(r'^\[GNUPG:\s*\]\s+(\w+)\s*(.*)$', line.strip())
+        if match:
+            found.setdefault(match.group(1), match.group(2).strip())
+    return found
+
+
+def gpgv_signing_fingerprint(output):
+    """The fingerprint gpgv says made the signature.
+
+    The VALIDSIG status is the authoritative answer and is version-independent: its first
+    field is the fingerprint of the signing key, its last the primary. Prose is the
+    fallback for output with no status line, and gpg renders it differently across
+    releases - 2.x prints "using EDDSA key <40 hex>", newer ones add "with ID <16 hex>".
+    """
+    status = gpgv_statuses(output)
+    fields = status.get('VALIDSIG', '').split()
+    if fields:
+        return fields[0].upper()
+    match = re.search(r'using\s+[A-Za-z]+\s+key\s+([0-9A-F]{16,40})', output, re.I)
+    if match:
+        return match.group(1).upper()
+    match = re.search(r'with ID\s+([0-9A-F]{16})', output, re.I)
+    return match.group(1).upper() if match else ''
+
+
+def clearsigned_body(text):
+    """The signed text of a clearsigned OpenPGP message.
+
+    The layout is fixed by RFC 4880: the BEGIN line, an armour header block of
+    "Hash:" / "Version:" lines, one empty line, the escaped text, then the
+    signature. Only the empty line ends the header block — guessing which field
+    names may appear would drop real Release lines the moment apt-ftparchive
+    learns a new one.
+    """
+    out = []
+    started = False
+    header = True
+    for line in text.splitlines():
+        if not started:
+            started = line.startswith('-----BEGIN PGP SIGNED MESSAGE-----')
+            continue
+        if header:
+            # The header block is ASCII field names; a non-empty unrecognised
+            # line belongs to the text only after the separator.
+            if line.strip():
+                continue
+            header = False
+            continue
+        if line.startswith('-----BEGIN PGP SIGNATURE'):
+            break
+        # Every body line carries one leading space. A line that genuinely began
+        # with a dash was escaped to "- ", and that dash is not part of the text.
+        if line.startswith('- '):
+            line = line[2:]
+        out.append(line[1:] if line.startswith(' ') else line)
+    if header:
+        raise Blocked('the InRelease armour has no empty line after its header '
+                      'block, so its signed text cannot be read')
+    return '\n'.join(out)
+
+
+def decompress(data, name):
+    if name.endswith('.xz'):
+        import lzma
+        return lzma.decompress(data)
+    if name.endswith('.gz'):
+        import gzip
+        return gzip.decompress(data)
+    if name.endswith('.bz2'):
+        import bz2
+        return bz2.decompress(data)
+    return data
+
+
+class System:
+    """The installed set, and the apt commands that change it."""
+
+    def __init__(self, config):
+        self.config = config
+
+    def installed(self):
+        argv = ['dpkg-query', '-W',
+                '-f', '${Package}\t${Version}\t${db:Status-Abbrev}\n']
+        admindir = self.config['admindir']
+        if admindir and admindir != '/var/lib/dpkg':
+            argv.append('--admindir=%s' % admindir)
+        result = run(argv)
+        if result.returncode != 0 and not result.stdout:
+            raise Failure('dpkg-query failed: %s' % result.stdout.strip())
+        out = {}
+        for line in result.stdout.splitlines():
+            fields = line.split('\t')
+            if len(fields) != 3 or 'ii' not in fields[2]:
+                continue
+            out[fields[0]] = fields[1]
+        return out
+
+    def apt(self, *args):
+        return run(['apt-get'] + list(args))
+
+
+def pending_set(metadata, installed):
+    """The signed index's versions that are newer than what is installed."""
+    out = []
+    for name, offer in sorted(metadata.offers.items()):
+        current = installed.get(name)
+        if current is None or current == offer['version']:
+            continue
+        if version_newer(offer['version'], current):
+            row = dict(offer)
+            row['installed'] = current
+            out.append(row)
+    return out
+
+
+def plan_upgrade(config, sources=None):
+    """(metadata, pending, notes) for the first source that verifies."""
+    system = System(config)
+    have = system.installed()
+    notes = []
+    candidates = sources if sources is not None else \
+        sources_from(config['sources'], config)
+    if not candidates:
+        raise Blocked('no apt source for suite %s in %s'
+                      % (config['suite'], config['sources']))
+    failures = []
+    for source in candidates:
+        if source.architectures and config['architecture'] not in source.architectures:
+            notes.append('%s is configured for %s, not %s'
+                         % (source.url, ' '.join(source.architectures),
+                            config['architecture']))
+            continue
+        if source.signed_by and os.path.abspath(source.signed_by) != \
+                os.path.abspath(config['keyring']):
+            notes.append('%s is Signed-By %s rather than %s'
+                         % (source.url, source.signed_by, config['keyring']))
+            continue
+        metadata = Metadata(source, config)
+        try:
+            metadata.load()
+        except Blocked as error:
+            failures.append(str(error))
+            continue
+        return metadata, pending_set(metadata, have), have, notes + failures
+    raise Blocked('; '.join(notes + failures) if (notes or failures)
+                  else 'no usable Mori source')
+
+
+def history(config):
+    return History(config['history'])
+
+
+class History:
+    def __init__(self, path):
+        self.path = path
+
+    def append(self, record):
+        directory = os.path.dirname(self.path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        with open(self.path, 'a') as handle:
+            handle.write(json.dumps(record, sort_keys=True) + '\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+
+    def all(self):
+        if not os.path.exists(self.path):
+            return []
+        out = []
+        with open(self.path) as handle:
+            for number, line in enumerate(handle, 1):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    # A torn write from a power loss must not hide the rest of
+                    # the history, and rewriting the file unasked would destroy
+                    # what is there.
+                    sys.stderr.write('mori-update: %s line %d is not JSON and is '
+                                     'skipped, not rewritten\n' % (self.path, number))
+        return out
+
+    def find(self, ident):
+        for record in self.all():
+            if record.get('id') == ident:
+                return record
+        raise Failure('no history record %s. mori-update history lists them' % ident)
+
+
+def new_id():
+    return time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + \
+        '-%04x' % int.from_bytes(os.urandom(2), 'big')
+
+
+def write_status(config, payload):
+    path = config['status_file']
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + '.tmp'
+    with open(tmp, 'w') as handle:
+        json.dump(payload, handle, indent=1, sort_keys=True)
+        handle.write('\n')
+    os.replace(tmp, path)
+
+
+def boot_report():
+    """What can be booted, because that is the recovery path on this layout."""
+    out = {'running_kernel': running_kernel(), 'entries': [], 'grub_cfg': ''}
+    for path in ('/boot/grub/grub.cfg', '/boot/grub2/grub.cfg'):
+        if not os.path.exists(path):
+            continue
+        out['grub_cfg'] = path
+        with open(path, errors='replace') as handle:
+            out['entries'] = re.findall(r"^\s*menuentry\s+'([^']*)'", handle.read(),
+                                        re.M)
+        break
+    kernels = set()
+    for entry in out['entries']:
+        match = re.search(r'(\d+\.\d+\.\d+-\d+-(?:amd64|generic|cloud|rt))', entry)
+        if match:
+            kernels.add(match.group(1))
+    out['kernels'] = sorted(kernels)
+    out['entries_known'] = len(out['entries'])
+    # A previous kernel to fall back to exists only when GRUB lists one.
+    out['kernel_fallback'] = len(kernels) > 1
+    return out
+
+
+def protected_removals(names, config):
+    """Which of apt's removals would end the recovery path."""
+    guards = set(config['never_remove'])
+    running = running_kernel()
+    if running:
+        guards.add('linux-image-%s' % running)
+    return sorted(set(names) & guards)
+
+
+def simulate(config, full=False):
+    """(installs, upgrades, removals) apt would apply, from its own simulation."""
+    args = ['-s', '-y', '--no-install-recommends']
+    if full:
+        args.append('full-upgrade')
+    else:
+        args.append('upgrade')
+    result = System(config).apt(*args)
+    if result.returncode != 0:
+        raise Failure('apt-get %s' % ' '.join(args) + ' failed:\n' + result.stdout)
+    installs, upgrades, removals = [], [], []
+    for line in result.stdout.splitlines():
+        match = re.match(r'^Inst (\S+) (?:\[([^\]]+)\] )?\((\S+)', line)
+        if match:
+            (upgrades if match.group(2) else installs).append(
+                {'package': match.group(1), 'from': match.group(2),
+                 'to': match.group(3)})
+            continue
+        match = re.match(r'^Remv (\S+)', line)
+        if match:
+            removals.append(match.group(1))
+    return installs, upgrades, removals
+
+
+def retain(config, tag, names):
+    """Copies the .deb files of one change set aside so they can go back in."""
+    destination = os.path.join(config['retain_dir'], tag)
+    os.makedirs(destination, exist_ok=True)
+    kept = {}
+    for name in names:
+        source = os.path.join(config['cache_archives'], name)
+        if not os.path.exists(source):
+            continue
+        target = os.path.join(destination, name)
+        shutil.copy2(source, target)
+        kept[name] = {'path': target, 'sha256': sha256_file(target),
+                      'size': os.path.getsize(target)}
+    manifest = os.path.join(destination, 'manifest.json')
+    with open(manifest, 'w') as handle:
+        json.dump({'id': tag, 'files': kept}, handle, indent=1, sort_keys=True)
+        handle.write('\n')
+    prune(config)
+    return kept
+
+
+def prune(config):
+    keep = int(config['retain_sets'])
+    if keep <= 0 or not os.path.isdir(config['retain_dir']):
+        return
+    sets = sorted(os.listdir(config['retain_dir']))
+    for old in sets[:-keep] if len(sets) > keep else []:
+        shutil.rmtree(os.path.join(config['retain_dir'], old), ignore_errors=True)
+
+
+def status_payload(config):
+    """What a desktop, a health check or a person asks for."""
+    payload = {
+        'time': now(),
+        'status': 'error',
+        'suite': config['suite'],
+        'architecture': config['architecture'],
+        'keyring': config['keyring'],
+        'keyring_present': os.path.exists(config['keyring']),
+        'fingerprint': read_name(config['fingerprint_file']),
+        'key_expires': read_expiry(config['expires_file']),
+        'sources': [repr(s) for s in sources_from(config['sources'], config)],
+        'pending': [],
+        'bytes': 0,
+        'notes': [],
+        'signer': '',
+        'archive': '',
+        'index_sha256': '',
+    }
+    try:
+        metadata, pending, _have, notes = plan_upgrade(config)
+    except Blocked as error:
+        payload['status'] = 'no-archive' if 'no apt source' in str(error) else 'blocked'
+        payload['notes'] = [str(error)]
+        return payload
+    except Failure as error:
+        payload['status'] = 'error'
+        payload['notes'] = [str(error)]
+        return payload
+    payload['notes'] = notes
+    payload['pending'] = [{'package': row['package'], 'from': row['installed'],
+                           'to': row['version'], 'size': row['size']} for row in pending]
+    payload['bytes'] = sum(row['size'] for row in pending)
+    payload['status'] = 'available' if pending else 'up-to-date'
+    payload['signer'] = metadata.signer
+    payload['archive'] = metadata.source.url
+    payload['index_sha256'] = metadata.packages_sha
+    return payload
+
+
+def command_status(config, args):
+    payload = status_payload(config)
+    if args.json:
+        print(json.dumps(payload, indent=1, sort_keys=True))
+    else:
+        print('status:      %s' % payload['status'])
+        print('archive:     %s' % (payload['archive'] or 'none reading'))
+        print('key:         %s (signed by %s)' % (payload['fingerprint'] or 'unknown',
+                                                  payload['signer'] or 'nothing'))
+        print('suite:       %s / %s' % (payload['suite'], payload['architecture']))
+        print('pending:     %d packages, %s' % (len(payload['pending']),
+                                                format_bytes(payload['bytes'])))
+        for row in take(payload['pending'], args.limit):
+            print('  %-32s %s -> %s' % (row['package'], row['from'], row['to']))
+        for note in payload['notes']:
+            print('note:        %s' % note)
+    write_status(config, payload)
+    return EXIT_OK if payload['status'] in ('up-to-date', 'available') else EXIT_BLOCKED
+
+
+def command_check(config, args):
+    payload = status_payload(config)
+    write_status(config, payload)
+    if args.json:
+        print(json.dumps(payload, indent=1, sort_keys=True))
+        return EXIT_OK if payload['status'] in STATUSES[:2] else EXIT_BLOCKED
+    if payload['status'] == 'up-to-date':
+        print('No update is offered by %s for %s.' % (payload['archive'], payload['suite']))
+        return EXIT_OK
+    if payload['status'] == 'available':
+        print('%d update(s) offered by %s, %s:' % (len(payload['pending']),
+                                                   payload['archive'],
+                                                   format_bytes(payload['bytes'])))
+        for row in payload['pending']:
+            print('  %-32s %s -> %s' % (row['package'], row['from'], row['to']))
+        return EXIT_OK
+    print('mori-update check: %s' % '\n'.join(payload['notes']))
+    return EXIT_BLOCKED
+
+
+def take(rows, limit):
+    """The first `limit` rows, or all of them when limit is 0 or negative."""
+    return rows if limit is None or limit <= 0 else rows[:limit]
+
+
+def format_bytes(count):
+    for unit in ('B', 'KiB', 'MiB', 'GiB'):
+        if count < 1024 or unit == 'GiB':
+            return '%.1f %s' % (count, unit) if unit != 'B' else '%d B' % count
+        count /= 1024.0
+    return '%d B' % count
+
+
+def command_verify(config, args):
+    """Proves the metadata chain, and says what each step actually checked."""
+    sources = sources_from(config['sources'], config)
+    if not sources:
+        raise Blocked('no apt source for suite %s in %s'
+                      % (config['suite'], config['sources']))
+    last = None
+    for source in sources:
+        metadata = Metadata(source, config)
+        try:
+            metadata.load()
+        except Blocked as error:
+            last = error
+            print('FAIL %s: %s' % (source.url, error))
+            continue
+        print('keyring      %s' % config['keyring'])
+        print('signed by    %s' % (metadata.signer or 'an unnamed key'))
+        print('ship key     %s' % (read_name(config['keyid_file']) or 'unrecorded'))
+        print('archive      %s' % source.url)
+        print('suite        %s main binary-%s' % (source.suite, config['architecture']))
+        print('index        %s sha256 %s (verified against the signed Release)'
+              % (metadata.path, metadata.packages_sha))
+        print('packages     %d offered, %d for %s'
+              % (len(metadata.offers), len([o for o in metadata.offers.values()
+                                            if o['architecture'] == config['architecture']]),
+                 config['architecture']))
+        return EXIT_OK
+    raise last or Blocked('nothing verified')
+
+
+def command_apply(config, args):
+    """Downloads, verifies, then installs; one history record either way."""
+    if not args.yes:
+        raise Blocked('apply changes the system. Re-run with --yes.')
+    with exclusive_lock(config['lock']):
+        metadata, pending, have, notes = plan_upgrade(config)
+        if not pending and not args.only:
+            print('Nothing to do: %s offers no newer package for %s.'
+                  % (metadata.source.url, config['suite']))
+            return EXIT_OK
+        chosen = pending
+        if args.only:
+            wanted = set(args.only)
+            known = {row['package'] for row in pending}
+            missing = sorted(wanted - known)
+            if missing:
+                raise Failure('the signed index offers no update for: %s'
+                              % ', '.join(missing))
+            chosen = [row for row in pending if row['package'] in wanted]
+        # apt decides the dependency closure; this checks that the closure does
+        # not quietly take away the thing a rollback to would need.
+        installs, upgrades, removals = simulate(config, full=args.full)
+        guarded = protected_removals(removals, config)
+        if guarded:
+            raise Blocked('the %s run would remove %s, which is what a rollback or '
+                          'the next boot depends on. Refusing; --full explains more.'
+                          % ('full-upgrade' if args.full else 'upgrade',
+                             ', '.join(guarded)))
+        expected = {row['package']: row for row in chosen}
+        names = sorted({row['package'] for row in chosen})
+        print('Downloading %d package(s) from %s' % (len(names), metadata.source.url))
+        result = System(config).apt('install', '-y', '--no-install-recommends',
+                                    '--download-only', *names)
+        if result.returncode != 0:
+            raise Failure('the download failed:\n%s' % result.stdout.strip())
+        checked = {}
+        for name in names:
+            row = expected[name]
+            path = os.path.join(config['cache_archives'],
+                                os.path.basename(row['filename']))
+            if not os.path.exists(path):
+                raise Failure('%s was not left in %s by the download'
+                              % (name, config['cache_archives']))
+            digest = sha256_file(path)
+            if digest != row['sha256']:
+                raise Blocked('%s hashes to %s; the signed index says %s. Nothing '
+                              'was installed.' % (name, digest, row['sha256']))
+            checked[name] = path
+        tag = new_id()
+        started = now()
+        print('Installing %d package(s)' % len(checked))
+        result = System(config).apt('install', '-y', '--no-install-recommends', *names)
+        finished = now()
+        record = {
+            'id': tag,
+            'action': 'apply',
+            'started': started,
+            'finished': finished,
+            'status': 'ok' if result.returncode == 0 else 'failed',
+            'exit': result.returncode,
+            'archive': metadata.source.url,
+            'suite': metadata.source.suite,
+            'architecture': config['architecture'],
+            'key_id': metadata.signer,
+            'key_fingerprint': read_name(config['fingerprint_file']),
+            'index_sha256': metadata.packages_sha,
+            'packages': [{'package': name, 'from': expected[name]['installed'],
+                          'to': expected[name]['version'],
+                          'sha256': expected[name]['sha256']} for name in names],
+            'bytes': sum(expected[name]['size'] for name in names),
+            'removals': removals,
+            'kernel_running': running_kernel(),
+            'boot_id': boot_id(),
+            'full': bool(args.full),
+            'notes': notes,
+        }
+        if result.returncode != 0:
+            record['output'] = result.stdout.strip()[-4000:]
+        history(config).append(record)
+        retain(config, tag, [os.path.basename(expected[n]['filename']) for n in names])
+        if result.returncode != 0:
+            print(result.stdout.strip())
+            raise Failure('apt-get install failed; the history record is %s, and '
+                          'mori-update rollback %s can put the previous set back'
+                          % (tag, tag))
+        print('Installed. History record %s.' % tag)
+        if removals:
+            print('Removed by apt as part of it: %s' % ', '.join(removals))
+        if args.full:
+            print('This was a whole-system upgrade. Read the release notes before '
+                  'rebooting, and note that %s.' % boot_summary())
+        return EXIT_OK
+
+
+def boot_summary():
+    report = boot_report()
+    if not report['grub_cfg']:
+        return 'no GRUB configuration could be read, so the boot entries are unknown'
+    if report['kernel_fallback']:
+        return 'GRUB still lists %d kernel(s), so the previous one can be chosen ' \
+               'at boot' % len(report['kernels'])
+    return 'GRUB lists only the running kernel, so there is no older entry to boot'
+
+
+def command_history(config, args):
+    records = history(config).all()
+    shown = records[-args.limit:] if args.limit else records
+    if args.json:
+        print(json.dumps(list(reversed(shown)), indent=1, sort_keys=True))
+        return EXIT_OK
+    if not records:
+        print('No update has been applied by mori-update on this system.')
+        return EXIT_OK
+    for record in reversed(shown):
+        packages = record.get('packages', [])
+        detail = args.detail if args.detail > 0 else HISTORY_DETAIL
+        # A check record changes nothing, so it has no package list. Printing
+        # "0 package(s)" for it would read as an empty update rather than as the
+        # count of what the archive now offers.
+        summary = ('%d package(s)' % len(packages) if packages
+                   else '%d pending' % record.get('pending', 0))
+        print('%s  %-7s %s  %s  key %s' % (
+            record.get('id'), record.get('status'), record.get('started'),
+            summary, record.get('key_id') or '?'))
+        for row in packages[:detail]:
+            print('    %-32s %s -> %s' % (row['package'], row['from'], row['to']))
+        if record.get('removals'):
+            print('    removed: %s' % ', '.join(record['removals']))
+    return EXIT_OK
+
+
+def command_rollback(config, args):
+    """Puts one recorded change set back, from the .deb files kept for it."""
+    if not args.yes:
+        raise Blocked('rollback changes the system. Re-run with --yes.')
+    record = history(config).find(args.identifier)
+    directory = os.path.join(config['retain_dir'], record['id'])
+    manifest = os.path.join(directory, 'manifest.json')
+    if not os.path.exists(manifest):
+        raise Blocked('the files for %s are no longer retained under %s; only '
+                      '%d change sets are kept, so roll back with apt by hand or '
+                      'reinstall from the current archive'
+                      % (record['id'], config['retain_dir'], int(config['retain_sets'])))
+    with open(manifest) as handle:
+        kept = json.load(handle)['files']
+    with exclusive_lock(config['lock']):
+        plans = []
+        for row in record.get('packages', []):
+            name = row['package']
+            want = row.get('from')
+            filename = None
+            for candidate in kept:
+                if candidate.startswith(name + '_'):
+                    filename = candidate
+                    break
+            if not filename or filename not in kept:
+                raise Blocked('%s has no retained .deb for version %s' % (name, want))
+            path = kept[filename]['path']
+            if sha256_file(path) != kept[filename]['sha256']:
+                raise Blocked('the retained %s does not match the hash recorded for '
+                              'it; refusing to install it' % filename)
+            plans.append((name, want, path))
+        print('Rolling back %d package(s) recorded by %s' % (len(plans), record['id']))
+        # dpkg installs the retained files, then apt is left to satisfy any
+        # dependency the newer packages pulled in, because a bare dpkg -i cannot
+        # answer a dependency and must not be left half-applied.
+        result = run(['dpkg', '-i'] + [path for _name, _want, path in plans])
+        fixed = System(config).apt('install', '-y', '--no-install-recommends',
+                                   '--fix-broken')
+        status = 'rolled-back' if result.returncode == 0 else 'failed'
+        new = new_id()
+        history(config).append({
+            'id': new,
+            'action': 'rollback',
+            'of': record['id'],
+            'started': record.get('started'),
+            'finished': now(),
+            'status': status,
+            'exit': result.returncode,
+            'packages': [{'package': name, 'from': None, 'to': want}
+                         for name, want, _path in plans],
+            'key_id': record.get('key_id'),
+            'archive': record.get('archive'),
+            'boot_id': boot_id(),
+            'fix-broken-exit': fixed.returncode,
+        })
+        if result.returncode != 0:
+            print(result.stdout.strip())
+            raise Failure('dpkg refused the retained files; see %s above' % new)
+        print('Rolled back. History record %s refers to %s.' % (new, record['id']))
+        return EXIT_OK
+
+
+def command_boot(config, args):
+    report = boot_report()
+    if args.json:
+        print(json.dumps(report, indent=1, sort_keys=True))
+        return EXIT_OK
+    print('running kernel   %s' % report['running_kernel'])
+    print('GRUB config      %s' % (report['grub_cfg'] or 'not found'))
+    for entry in report['entries']:
+        print('  entry           %s' % entry)
+    print('fallback         %s' % ('yes, %s' % ', '.join(report['kernels'])
+                                   if report['kernel_fallback'] else 'no other kernel'))
+    return EXIT_OK
+
+
+def command_run(config, args):
+    """What the systemd timer calls: refresh, verify, record, notify."""
+    payload = status_payload(config)
+    write_status(config, payload)
+    record = {
+        'id': new_id(),
+        'action': 'check',
+        'started': now(),
+        'status': payload['status'],
+        'archive': payload['archive'],
+        'suite': payload['suite'],
+        'key_id': payload['signer'],
+        'pending': len(payload['pending']),
+        'bytes': payload['bytes'],
+        'notes': payload['notes'],
+    }
+    history(config).append(record)
+    print('mori-update: %s' % payload['status'])
+    return EXIT_OK if payload['status'] in ('up-to-date', 'available') else EXIT_BLOCKED
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog='mori-update',
+        description='Updates a Mori OS system from the archive Mori signs.')
+    parser.add_argument('--config', default=DEFAULT_CONFIG,
+                        help='JSON config to read (default %s)' % DEFAULT_CONFIG)
+    parser.add_argument('--set', dest='overrides', action='append', default=[],
+                        metavar='KEY=VALUE',
+                        help='override one setting, for a test run')
+    sub = parser.add_subparsers(dest='command')
+    for name, help_text in (
+            ('status', 'what the system thinks is pending, in words'),
+            ('check', 'refresh from the archive and report'),
+            ('run', 'what the timer calls: refresh, verify, record'),
+            ('verify', 'show the metadata trust chain'),
+            ('apply', 'download and install the pending set'),
+            ('history', 'list what has been applied'),
+            ('rollback', 'put a recorded set back'),
+            ('boot', 'show what could be booted, which is the recovery path')):
+        target = sub.add_parser(name, help=help_text)
+        target.command = name
+    sub.choices['status'].add_argument('--json', action='store_true')
+    sub.choices['status'].add_argument('--limit', type=int, default=0)
+    sub.choices['check'].add_argument('--json', action='store_true')
+    sub.choices['apply'].add_argument('--yes', action='store_true')
+    sub.choices['apply'].add_argument('--full', action='store_true',
+                                      help='allow a whole-system upgrade')
+    sub.choices['apply'].add_argument('--only', action='append', default=[],
+                                      help='restrict the change set to this package')
+    sub.choices['history'].add_argument('--json', action='store_true')
+    sub.choices['history'].add_argument('--limit', type=int, default=0)
+    sub.choices['history'].add_argument('--detail', type=int, default=0)
+    sub.choices['rollback'].add_argument('identifier')
+    sub.choices['rollback'].add_argument('--yes', action='store_true')
+    sub.choices['boot'].add_argument('--json', action='store_true')
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not getattr(args, 'command', None):
+        parser.print_help()
+        return EXIT_FAILURE
+    overrides = {}
+    for item in args.overrides:
+        key, sep, value = item.partition('=')
+        if not sep or key not in Config.DEFAULTS:
+            parser.error('--set wants a known KEY=VALUE, got %r' % item)
+        overrides[key] = json.loads(value) if value[:1] in '[{' or value.isdigit() \
+            else value
+    try:
+        config = Config(args.config, overrides)
+    except Failure as error:
+        print('mori-update: %s' % error, file=sys.stderr)
+        return EXIT_FAILURE
+    handler = {
+        'status': command_status,
+        'check': command_check,
+        'run': command_run,
+        'verify': command_verify,
+        'apply': command_apply,
+        'history': command_history,
+        'rollback': command_rollback,
+        'boot': command_boot,
+    }[args.command]
+    try:
+        return handler(config, args)
+    except Blocked as error:
+        print('mori-update: %s' % error, file=sys.stderr)
+        return EXIT_BLOCKED
+    except Failure as error:
+        print('mori-update: %s' % error, file=sys.stderr)
+        return EXIT_FAILURE
+    except BrokenPipeError:
+        return EXIT_OK
+
+
+if __name__ == '__main__':
+    sys.exit(main())

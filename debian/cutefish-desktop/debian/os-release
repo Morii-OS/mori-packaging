@@ -1,9 +1,10 @@
-PRETTY_NAME="Cutefish @VERSION@"
-NAME="Cutefish"
+PRETTY_NAME="Mori OS @VERSION@ (trixie)"
+NAME="Mori OS"
 VERSION_ID="@VERSION@"
-VERSION="@VERSION@"
+VERSION="@VERSION@ (trixie)"
 VERSION_CODENAME=trixie
-ID=cutefish
+ID=mori
 ID_LIKE=debian
-HOME_URL="https://cutefish.org/"
-BUG_REPORT_URL="https://github.com/cutefishos/cutefish/issues"
+HOME_URL="https://github.com/Morii-OS/mori-os"
+SUPPORT_URL="https://github.com/Morii-OS/.github/blob/main/SUPPORT.md"
+BUG_REPORT_URL="https://github.com/Morii-OS/mori-os/issues"

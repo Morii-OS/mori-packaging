@@ -1,0 +1,172 @@
+#!/bin/sh
+# Mori OS chroot hook: make the built system's own apt source one it can authenticate.
+#
+# live-build's config/archives entry exists so the *build* can install Mori packages.
+# What it leaves behind is not what an installed system should keep: the key is dropped
+# into /etc/apt/trusted.gpg.d, where apt treats it as authenticating every source rather
+# than the one it came from, and the entry is a one-line deb source, which is not the
+# file mori-update reads. The source an installed system uses is the conffile
+# mori-archive-keyring ships, so this hook removes the build's entry and verifies that
+# the package's entry says the same place the build installed from.
+#
+# It is deliberately a hard failure rather than a warning. An image that boots with no
+# Mori source, or with a source whose key comes from the global trust store, is not an
+# updatable system, and the ISO would be shipped described as one.
+#
+# MORI_ROOT points the hook at another filesystem tree. The hook is a normal part of the
+# build; the variable exists so debian/ci/test-iso-archive.sh can carry out each case it
+# refuses against a fixture tree instead of against a built image.
+set -eu
+
+ROOT="${MORI_ROOT:-/}"
+SOURCES_DIR="$ROOT/etc/apt/sources.list.d"
+BUILD_LIST="$SOURCES_DIR/mori.list"
+SYSTEM_LIST="$SOURCES_DIR/mori-os.sources"
+# The installed path is what a source file names; the chroot path is where this hook
+# finds it. They differ by $ROOT, and comparing one against the other is a bug that
+# refuses every image: MORI_ROOT exists so the tests can point the hook at a fixture tree.
+KEYRING_PATH=/usr/share/keyrings/mori-os-archive-keyring.gpg
+KEYRING="$ROOT$KEYRING_PATH"
+UPDATER="$ROOT/usr/sbin/mori-update"
+UPDATER_CONFIG="$ROOT/etc/mori-update/config.json"
+
+die() {
+    printf 'mori-archive hook: %s\n' "$*" >&2
+    exit 1
+}
+
+[ -s "$BUILD_LIST" ] || die "no $BUILD_LIST: iso/build.sh renders it from MORI_APT_LINE, and without it the installed system has no archive to update from."
+
+# Exactly one deb line. Two would mean the image installs from an archive nobody chose,
+# and the hook has no business guessing which one to keep.
+lines="$(sed -e 's/#.*//' -e 's/^[[:space:]]*//' "$BUILD_LIST" | grep '^deb ' || true)"
+count="$(printf '%s\n' "$lines" | grep -c '^deb ' || true)"
+[ "$count" = "1" ] || die "expected one deb line in $BUILD_LIST, found $count."
+line="$lines"
+
+rest="${line#deb }"
+options=""
+case "$rest" in
+    \[*\]*)
+        options="${rest#\[}"; options="${options%%\]*}"
+        rest="${rest#*\]}"
+        ;;
+esac
+rest="$(printf '%s' "$rest" | sed -e 's/^[[:space:]]*//')"
+
+# Word splitting, not cut: cut -d' ' -f2 echoes the whole line when the line has no second
+# field, so a deb line with a URI and nothing else would satisfy the "no suite" guard with
+# the URI in $suite and die later with the wrong reason. Globbing is off so a URI containing
+# * is taken literally rather than expanded against the hook's working directory.
+set -f
+set -- $rest
+set +f
+uri="${1:-}"
+suite="${2:-}"
+if [ "$#" -gt 2 ]; then
+    shift 2
+    components="$*"
+else
+    components=""
+fi
+
+[ -n "$uri" ] || die "the Mori deb line names no URI: $line"
+[ -n "$suite" ] || die "the Mori deb line names no suite: $line"
+printf ' %s ' " $components " | grep -q ' main ' || die "the Mori deb line has no main component: $line"
+
+# The options are carried over deliberately, one at a time. Anything unrecognized is a
+# failure rather than something dropped on the floor: an entry that quietly lost
+# check-valid-until or languages would look fine in the image and behave differently.
+for option in $options; do
+    case "$option" in
+        signed-by=*) ;;
+        architectures=*)
+            case "$option" in
+                architectures=amd64) ;;
+                *) die "the Mori deb line restricts architectures to something other than amd64 ($option); Mori publishes amd64 only." ;;
+            esac
+            ;;
+        trusted=yes|trusted=true)
+            die "the Mori deb line carries $option, which makes the archive believed whatever its key. The archive is signed; the keyring is the authentication."
+            ;;
+        *)
+            die "unhandled option in the Mori deb line: $option. Carrying it over is a decision, not a default."
+            ;;
+    esac
+done
+
+[ -x "$UPDATER" ] || die "$UPDATER is not in the image: mori-update must be in a package list, or there is nothing to authenticate the archive at run time."
+[ -s "$KEYRING" ] || die "$KEYRING is not in the image: mori-archive-keyring must be installed alongside mori-update."
+[ -s "$UPDATER_CONFIG" ] || die "$UPDATER_CONFIG is missing; the updater would guess its suite."
+
+# The suite in the source has to be the suite the updater is configured to read, or the
+# installed system sits there reporting no-archive forever.
+want_suite="$(sed -n 's/.*"suite"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$UPDATER_CONFIG" | head -1)"
+[ -n "$want_suite" ] || die "no suite in $UPDATER_CONFIG"
+if [ "$want_suite" != "$suite" ]; then
+    die "the image ships a source for $suite but an updater configured for $want_suite. One of them is wrong; the system would report no-archive."
+fi
+want_arch="$(sed -n 's/.*"architecture"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$UPDATER_CONFIG" | head -1)"
+if [ "${want_arch:-amd64}" != "amd64" ]; then
+    die "$UPDATER_CONFIG says architecture $want_arch; Mori publishes amd64 only."
+fi
+
+# The installed system's Mori source is a conffile owned by mori-archive-keyring, not
+# something this build renders. That is deliberate: the archive host changed once before
+# publication (docs/ARCHIVE-HOSTING.md), and an image with the URL baked in at build time can
+# only be moved by reinstalling it, while a conffile is updated through the archive itself.
+# So this hook proves the two agree rather than writing one. A build whose MORI_APT_LINE names
+# a different place than the package installs produces an image that installs its packages
+# from archive A and then updates from archive B - invisible until a machine cannot update.
+[ -s "$SYSTEM_LIST" ] || die "$SYSTEM_LIST is not in the image. mori-archive-keyring ships it; without it an installed system has no configured archive, and no build can fix that - the package has to be installed."
+
+# Field by field, not line by line: apt reads the value after the colon, and the comments in
+# the shipped file are not fields.
+field() { # field <file> <name>
+    sed -n "s/^[[:space:]]*\($2\):[[:space:]]*//p" "$1" | head -1 | sed -e 's/[[:space:]]*$//'
+}
+[ "$(field "$SYSTEM_LIST" Types)" = "deb" ] || die "$SYSTEM_LIST is not a deb822 Types: deb stanza, and mori-update reads deb822 sources."
+for name in URIs Suites Components; do
+    case "$name" in
+        URIs) want="$uri" ;;
+        Suites) want="$suite" ;;
+        Components) want="$components" ;;
+    esac
+    got="$(field "$SYSTEM_LIST" "$name")"
+    if [ "$got" != "$want" ]; then
+        die "$SYSTEM_LIST says $name: ${got:-nothing} but this build installs from $want. The archive the image is built against and the archive it will update from have to be the same place; the file belongs to debian/mori-archive-keyring/etc/apt/sources.list.d/mori-os.sources."
+    fi
+done
+arch="$(field "$SYSTEM_LIST" Architectures)"
+if [ "${arch:-amd64}" != "amd64" ]; then
+    die "$SYSTEM_LIST restricts Architectures to $arch; Mori publishes amd64 only."
+fi
+signed="$(field "$SYSTEM_LIST" Signed-By)"
+if [ "$signed" != "$KEYRING_PATH" ]; then
+    die "$SYSTEM_LIST signs with ${signed:-nothing}, not with the keyring mori-archive-keyring installs at $KEYRING_PATH."
+fi
+if grep -qiE 'trusted=[yY]es|^[[:space:]]*Trusted:[[:space:]]*(yes|true)' "$SYSTEM_LIST"; then
+    die "$SYSTEM_LIST carries trusted, which makes the archive believed whatever its key. The keyring is the authentication."
+fi
+
+rm -f "$BUILD_LIST"
+rm -f "$ROOT/etc/apt/trusted.gpg.d/mori.gpg"
+
+printf 'mori-archive hook: %s agrees with the build line\n' "$SYSTEM_LIST"
+printf '  archive:  %s\n' "$uri"
+printf '  suite:    %s (%s)\n' "$suite" "$components"
+printf '  keyring:  %s\n' "$KEYRING_PATH"
+
+# The last check is the updater's own answer, on the tree as it now stands. no-archive
+# would mean the file above is not the one mori-update reads, which is the failure this
+# whole hook exists to prevent; a refusal to reach the archive over the network is not a
+# failure here, and is reported as what it is.
+if [ -z "${MORI_HOOK_SKIP_STATUS:-}" ]; then
+    status_out="$("$UPDATER" status 2>&1 || true)"
+    printf '%s\n' "$status_out" | sed 's/^/  updater:  /'
+    if printf '%s\n' "$status_out" | grep -q 'status: *no-archive'; then
+        die "the updater reports no-archive with the source mori-archive-keyring ships. The suite, the path or the file name is not what it expects."
+    fi
+fi
+
+exit 0

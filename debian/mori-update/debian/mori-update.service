@@ -1,0 +1,28 @@
+# mori-update.service — one check of the signed archive.
+
+[Unit]
+Description=Mori OS update check
+Documentation=https://github.com/Morii-OS/mori-packaging
+# The archive is fetched over the network, so a run before the network is up
+# only ever produces a "blocked" status; waiting is cheaper than that noise.
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# "run" asks the archive what it offers, verifies the answer against the keyring
+# and writes /var/lib/mori-update/status.json. It installs nothing: an unattended
+# upgrade would be a change nobody asked for on a system whose only recovery path
+# is GRUB's kernel list.
+ExecStart=/usr/sbin/mori-update run
+# Blocked is a normal answer — no Mori source configured, the archive not
+# reachable, an index signed by a key this system was not told about. It is a
+# status, not a crash, and treating it as a failure would put every install into
+# a failed-unit state before Mori has an archive at all.
+SuccessExitStatus=0 2
+# Nothing in this path writes to the system directories apt and the bootloader
+# own; a check that could not change them is a check worth running unattended.
+ProtectSystem=full
+PrivateTmp=yes
+NoNewPrivileges=yes
+UMask=0027

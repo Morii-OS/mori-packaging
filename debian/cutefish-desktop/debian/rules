@@ -9,5 +9,5 @@ RELEASE := $(firstword $(subst ~, ,$(subst +, ,$(DEB_VERSION_UPSTREAM))))
 	dh $@
 
 execute_after_dh_install:
-	install -d debian/cutefish-release/usr/lib
-	sed 's/@VERSION@/$(RELEASE)/g' debian/os-release > debian/cutefish-release/usr/lib/os-release
+	install -d debian/mori-release/usr/lib
+	sed 's/@VERSION@/$(RELEASE)/g' debian/os-release > debian/mori-release/usr/lib/os-release

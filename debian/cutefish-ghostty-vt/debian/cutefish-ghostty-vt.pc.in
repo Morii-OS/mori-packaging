@@ -2,7 +2,7 @@ libdir=@LIBDIR@
 includedir=@INCLUDEDIR@
 
 Name: cutefish-ghostty-vt
-Description: libghostty-vt, static, for building Cutefish
+Description: libghostty-vt, static, for building Mori OS
 URL: https://github.com/ghostty-org/ghostty
 Version: @VERSION@
 Cflags: -I${includedir} -DGHOSTTY_STATIC

@@ -8,17 +8,12 @@ This repository is Mori's copy of
 [`cutefishos/packaging`](https://github.com/cutefishos/packaging), and the
 `cutefish-*` names inside it — source package names, `debian/` directory names, the
 `versions` keys — are kept deliberately: they are the identifiers other software,
-existing upgrade paths and the upstream archive all refer to.
-
-**What a person installs and boots is not yet named Mori on this branch.** The metapackage
-ships `debian/cutefish-desktop/debian/os-release` with `ID=cutefish` and
-`PRETTY_NAME="Cutefish @VERSION@"`, the boot theme builds as the source package
-`cutefish-plymouth-theme`, and `iso/build.sh` names its image
-`cutefish-debian-13-<arch>.iso` unless a name is passed. Renaming those is open work, not
-merged work: [pull request #1](https://github.com/Morii-OS/mori-packaging/pull/1) for
-`os-release`, [#3](https://github.com/Morii-OS/mori-packaging/pull/3) for the boot splash,
-[#5](https://github.com/Morii-OS/mori-packaging/pull/5) for the ISO and its archive.
-Upstream URLs that appear inside `debian/copyright` files are attribution and stay there.
+existing upgrade paths and the upstream archive all refer to. What a person installs
+and boots is Mori — `mori-plymouth-theme`, `ID=mori`, `mori-debian-13-*` artifacts.
+No Mori build installs from or publishes to a host Mori does not run:
+`iso/build.sh` refuses a missing `MORI_APT_LINE` and refuses an upstream signing key,
+and `web/publish.sh` refuses to run without `MORI_DOWNLOAD_BASE`. Upstream URLs that
+appear inside `debian/copyright` files are attribution and stay there.
 
 - `versions` lists each project's upstream version.
 - `debian/<project>/debian/` is the `debian/` directory of that project's
@@ -96,51 +91,61 @@ with the default GnuPG key.
 
 ## APT repository
 
-Mori publishes no APT repository, and CI cannot: the bucket variables are empty
-and the publish steps refuse to run without them. What CI does on a push or the
-nightly schedule is build from `Morii-OS/*` sources and leave the result as an
-artifact, so installing Mori today means taking the `.deb` files out of a run's
-artifacts and installing those.
+Mori operates one, and it is live: `Morii-OS/mori-os` branch `archive`, served at
+`https://raw.githubusercontent.com/Morii-OS/mori-os/archive/debian`, suite `trixie-nightly`,
+amd64 only, signed by subkey `4C3F3EC1E23C384F` of primary
+`7B5704606FCE451848A2787197CAE3EB68F8D844`. `debian/publish-archive.sh` is the only write path
+— one orphan commit, force-replaced per publish — and `debian/ci/archive-live-check.sh` proves
+the served bytes the way a client consumes them: `gpg` against the shipped keyring, every
+`Packages` hash, every `.deb`, a real `apt-get update` and a real `mori-update check`. Why this
+host rather than an object store, and what it costs, is in [docs/ARCHIVE-HOSTING.md](docs/ARCHIVE-HOSTING.md).
+
+A client gets the URI and the key from `mori-archive-keyring`, which ships
+`/etc/apt/sources.list.d/mori-os.sources` as a conffile; that package is itself in the archive,
+so the first install of it still comes from a `.deb` file, and every change after that is an
+update. CI artifacts remain what a publish is rebuilt from, not the only way to install.
 
 Upstream's archive is Cutefish's own, with Cutefish's key and Cutefish's
-packages, and **on this branch the repository still points at it**:
+packages, and nothing in this repository points at it any more:
 
-- `debian/cutefish-desktop/debian/cutefish-reef.sources` is still installed into
-  `/etc/apt/sources.list.d` with its keyring, so every system that installs the
-  metapackage keeps pulling from `download.cutefish.org` even when the packages
-  came from here. Being conffiles, a rebuild neither overwrites an edit nor
-  fixes the URL.
-- `iso/config/archives/cutefish.list` names
-  `https://download.cutefish.org/debian trixie-nightly main`, and `iso/build.sh`
-  runs `lb build` against that directory.
-- `web/publish.sh` and `web/index.sh` are written against `download.cutefish.org`,
-  and the publish step of `.github/workflows/iso.yml` is given `BUCKET: cutefish-deb`.
-- `debian/fetch-published.sh` shows upstream's URL in its own usage comment.
+- `cutefish-desktop` used to ship `cutefish-reef.sources` and its keyring as
+  conffiles under `/etc/apt/sources.list.d`, so every system that installed the
+  metapackage kept pulling from `download.cutefish.org` even when the packages
+  came from here. Being conffiles, a rebuild neither overwrote an edit nor
+  fixed the URL. They are gone; a Mori archive needs its own host, key and
+  `.sources`, and until it has them the metapackage adds none.
+- `iso/build.sh` renders its archive list from `MORI_APT_LINE`, refuses a line
+  naming upstream's host, and fails when the variable is unset.
+- `web/publish.sh` needs `MORI_DOWNLOAD_BASE` for the same reason, and
+  `web/index.sh` prints that Mori publishes no repository unless
+  `MORI_APT_LINE`, `MORI_FINGERPRINT` and `MORI_KEY_URL` are all set.
+- `debian/fetch-published.sh` takes its URL as an argument and has no default,
+  which is how a Mori archive gets compared against upstream's.
 
-No `MORI_APT_LINE`, `MORI_APT_KEY`, `MORI_DOWNLOAD_BASE`, `MORI_FINGERPRINT` or
-`MORI_KEY_URL` is read by anything on this branch outside this file; those names exist on
-the open branches listed above. The publish steps are inert today only because no bucket
-is configured — run 51866054522 logged `R2 is not configured; skipping.` on both
-architectures, so nothing has been written anywhere. That is the point an owner has to
-settle before Phase 4: with an R2 secret in place, this workflow would push Mori's nightly
-ISOs into a bucket named after the upstream project.
-
-Once a Mori archive does exist, a run should take unchanged packages from the last publish
-instead of rebuilding them: only what changed, plus everything built against it. On `main`
-that reuse is driven by `PUBLISHED`, whose default is upstream's archive, so a run that asks
-to reuse packages with no Mori archive configured compares against Cutefish's, not Mori's.
+Now that a Mori archive exists, a run takes unchanged packages from the last
+publish instead of rebuilding them: only what changed, plus everything built
+against it. A change to `versions` or `debian/build.sh` rebuilds the lot.
+`PUBLISHED` is the archive's URL and `ARCHIVE_REMOTE`/`ARCHIVE_BRANCH`/`ARCHIVE_PREFIX`
+name where it is written, and a run that asks to reuse packages with no
+archive configured fails rather than falling back to upstream's.
+The reuse half is inert for now: what a run compares against is
+`dists/<suite>/main/source/Sources.xz`, and the live index lists one source
+package, `mori-update`, because the other 32 packages went in as `.deb` files
+alone. A project is reused only when its source is named there, so every nightly
+still builds every project. That is a slower CI rather than a wrong one, and
+[docs/ARCHIVE-HOSTING.md](docs/ARCHIVE-HOSTING.md) §4 records what publishing the
+`.dsc` files would cost.
 
 ## ISO
 
-On this branch `iso/build.sh` runs live-build against `iso/config/archives/` —
-which today names upstream's archive — and produces `cutefish-debian-13-<arch>.iso`.
-`.github/workflows/iso.yml` builds an image as a run artifact and reaches for a bucket only
-when `R2_ACCOUNT_ID` is set; Mori has published no ISO. Making the build take a Mori archive
-instead — `MORI_APT_LINE` rendered into `iso/config/archives/mori.list.chroot` from
-`mori.list.chroot.in`, a job that reports **skipped** rather than green when no archive is
-configured, and a `mori-debian-13-*` image name — is
-[pull request #5](https://github.com/Morii-OS/mori-packaging/pull/5). To build locally for
-the machine's architecture, as root, on that branch:
+The ISO installs `cutefish-desktop` from the archive named by `MORI_APT_LINE`,
+rendered into `iso/config/archives/mori.list.chroot` from
+`mori.list.chroot.in`. `iso.yml` reads that value from the repository variable
+of the same name and gates the build job on it, so a run with no configured
+archive reports the build as **skipped**, never green; Mori has published no
+ISO. A run builds an image as an artifact and only writes it to a bucket on a
+`publish: true` dispatch with `BUCKET` set. To build locally for the machine's
+architecture, as root:
 
 ```shell
 MORI_APT_LINE='deb [signed-by=/usr/share/keyrings/mori.asc] https://downloads.example/debian trixie main' \
@@ -186,10 +191,13 @@ down instead of guessed at.
 ## Status and contributing
 
 **Status.** Mori CI builds every package from `Morii-OS/*` sources on the nightly schedule and on
-push, and leaves the result as an artifact. The ISO job is gated on a configured archive and
-reports **skipped** rather than green when there is none. Nothing is published: there is no Mori
-APT repository, no Mori download host, no signing key of Mori's own and no Mori ISO to install.
-The `.deb` files from a run's artifacts are the only way to install Mori's build today.
+push, and leaves the result as an artifact. A signed Mori APT repository exists and is live —
+URI, key and checks in [docs/ARCHIVE-HOSTING.md](docs/ARCHIVE-HOSTING.md) — and
+`mori-archive-keyring` ships the source file that points at it, so an installed system updates
+from Mori rather than from an extracted artifact. The ISO job is gated on a configured archive and
+reports **skipped** rather than green when there is none. Mori has published no ISO release yet,
+and the signing key is a working key rather than a finished custody arrangement
+([docs/APT-KEY-CUSTODY.md](docs/APT-KEY-CUSTODY.md) §7).
 
 **Contributing.** [How to send a change](https://github.com/Morii-OS/.github/blob/main/CONTRIBUTING.md) -
 [build guide](https://github.com/Morii-OS/mori-os/blob/main/docs/building.md) -

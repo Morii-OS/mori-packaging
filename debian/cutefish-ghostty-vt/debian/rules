@@ -21,6 +21,17 @@ VERSION = $(shell dpkg-parsechangelog -S Version | sed 's/-[^-]*$$//')
 override_dh_auto_configure:
 
 override_dh_auto_build:
+	# This project is built by zig, and Debian trixie has no zig package, so the
+	# toolchain arrives from the build environment rather than from Build-Depends.
+	# Without this the failure is "make: zig: No such file or directory" with exit
+	# status 127 in the middle of dh_auto_test, which reads like an upstream test
+	# failure. Say what is missing and where it comes from instead.
+	@command -v "$(ZIG)" > /dev/null 2>&1 \
+	  || { echo "zig >= 0.17.0 is required to build libghostty-vt and is not on PATH." >&2; \
+	       echo "libghostty-vt pins minimum_zig_version 0.17.0 in build.zig.zon." >&2; \
+	       echo "Provide it (see PACKAGING-LIBGHOSTTY.md) or pass ZIG=/path/to/zig;" >&2; \
+	       echo "do not work around it with nocheck, which would drop the upstream tests." >&2; \
+	       exit 1; }
 
 # Some upstream tests assert at compile time that runtime safety checks are on,
 # as they are only in a debug build.

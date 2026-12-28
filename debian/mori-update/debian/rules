@@ -1,0 +1,12 @@
+#!/usr/bin/make -f
+
+%:
+	dh $@
+
+# The files this package ships besides the program are read by that program on an
+# installed system, where a mistake is an updater that will not run and no way to
+# see it before the image ships. tools/check-shipped.py asks the program what it
+# knows and compares; it fails the build here rather than "mori-update status"
+# there.
+execute_before_dh_install:
+	python3 tools/check-shipped.py

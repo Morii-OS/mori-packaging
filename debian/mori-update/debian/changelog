@@ -1,0 +1,67 @@
+mori-update (4) UNRELEASED; urgency=medium
+
+  * The D-Bus activation unit is installed. A booted Mori system answered
+    busctl's GetAll on org.mori.Services.SoftwareUpdate with
+    "Unit mori-update-dbus.service not found": the package shipped the bus
+    name, the policy and the service program, but not the systemd unit the
+    name activates, so Mori Settings could not reach the updater on a real
+    machine even though every chroot test passed. debian/mori-update.install
+    now names the unit file explicitly.
+
+ -- Mori OS <mori-os@noreply.local>  Mon, 28 Dec 2026 08:50:00 +0000
+
+mori-update (3) UNRELEASED; urgency=medium
+
+  * Mori Settings can drive the updater. A new D-Bus service, org.mori.Services on
+    the system bus, answers from the status and history files that "mori-update run"
+    writes and runs the same commands the command line does: refresh, check, update,
+    cancel, restart, and the daily timer on and off. It reports the archive, the
+    suite, the key fingerprint that signed the index, when the index was last
+    checked, what is pending and how big it is, the last history records, and the
+    recovery path GRUB actually offers - it does not offer an operation this layout
+    cannot perform, because a single ext4 root with no snapshots has no rollback to
+    a previous system.
+  * Privilege is per call, not per unit. The service runs as root, so install,
+    cancel, reboot and configure consult polkit about the caller's process (actions
+    org.mori.services.softwareupdate.*, shipped with the package). With no polkit on
+    the bus only uid 0 is served; a service that waved callers past a missing
+    authorisation helper would have no authorisation.
+  * Cancelling stops a download, never an installation. Interrupting dpkg mid-run
+    leaves the package database for somebody to fix by hand, so the service reports
+    canCancel only while the packages are being fetched and refuses after that.
+
+ -- Mori OS <devel@morii-os.invalid>  Mon, 28 Dec 2026 03:10:00 +0000
+
+mori-update (2) UNRELEASED; urgency=medium
+
+  * gpgv's verdict is read from its status lines, not its exit code. Measured on
+    gnupg 2.2.27, gpgv exits 0 and prints "Good signature" for a key that has been
+    revoked and for one that has expired, and reports REVKEYSIG or EXPKEYSIG only
+    in the machine-readable output. A client that believes the exit code keeps
+    installing from a key Mori retired, which is the case the incident procedure
+    depends on; both statuses are now refused, the way apt refuses them.
+
+ -- Mori OS <devel@morii-os.invalid>  Mon, 28 Dec 2026 02:30:00 +0000
+
+mori-update (1) UNRELEASED; urgency=medium
+
+  * The updater of an installed Mori OS system. It authenticates the archive
+    itself: it fetches dists/<suite>/InRelease, verifies it with gpgv against
+    the keyring shipped by mori-archive-keyring, checks that the key named is
+    the one that package records, then reads the package index and requires its
+    SHA-256 to match the value inside the signed Release. apt's own opinion
+    about whether a source is trusted is deliberately not consulted, because
+    one file under /etc/apt can make an unsigned source "trusted".
+  * AMD64 only. The suite, architecture and component are configured, and an
+    index offering anything else is not offered for installation.
+  * Every apply is recorded. /var/lib/mori-update/history.jsonl holds one JSON
+    line per change naming the packages, the versions before and after, the
+    bytes, the key that signed the metadata and the boot it happened in; the
+    .deb files are retained so "mori-update rollback <id>" can put a previous
+    set back, and the running kernel's package is never removed.
+  * systemd timer runs "mori-update run" daily, which refreshes, verifies and
+    writes /var/lib/mori-update/status.json for Mori Settings and for a person.
+    Installing this package changes nothing on its own: applying needs
+    "mori-update apply --yes".
+
+ -- Mori OS <devel@morii-os.invalid>  Sun, 27 Dec 2026 17:05:00 +0000

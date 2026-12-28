@@ -1,14 +1,14 @@
 Source: cutefish-installer
 Section: admin
 Priority: optional
-Maintainer: Reion Wong <reionwong@gmail.com>
+Maintainer: Mori OS <devel@morii-os.invalid>
 Build-Depends: cmake,
                debhelper-compat (= 13),
                cutefish-toolkit,
                libicu-dev,
                pkg-config
 Standards-Version: 4.7.2
-Homepage: https://github.com/cutefishos/cutefish-installer
+Homepage: https://github.com/Morii-OS/mori-installer
 
 Package: cutefish-installer
 Architecture: any
@@ -22,6 +22,6 @@ Depends: cutefish-toolkit,
          util-linux,
          ${misc:Depends},
          ${shlibs:Depends}
-Description: Cutefish installer
- Installs Cutefish from the live system onto a disk. It is meant for the live
+Description: Mori OS installer
+ Installs Mori OS from the live system onto a disk. Meant for the live
  image only: installing the system removes it.

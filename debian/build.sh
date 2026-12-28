@@ -24,6 +24,13 @@
 #                                              # built against it, directly or not
 #   debian/build.sh --list --dependents settings
 #                                              # print what would be built
+#   debian/build.sh --map                      # print which checkout each
+#                                              # project resolves to, and check
+#                                              # that it is usable; build nothing
+#
+# A project named in a debian/<project>/MISSING.md file has no Mori sources and
+# is left out of every build, with the reason printed. Use --skip for a project
+# you are leaving out yourself.
 set -Eeuo pipefail
 
 PACKAGING="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -36,6 +43,7 @@ BUILD=
 SKIP=()
 DEPENDENTS=false
 LIST=false
+MAP=false
 while [[ "${1:-}" == --* ]]; do
   case "$1" in
     --install) INSTALL=true ;;
@@ -44,6 +52,7 @@ while [[ "${1:-}" == --* ]]; do
     --skip) SKIP+=("${2:?--skip needs a project}"); shift ;;
     --dependents) DEPENDENTS=true ;;
     --list) LIST=true ;;
+    --map) MAP=true ;;
     *) echo "Error: unknown option $1" >&2; exit 1 ;;
   esac
   shift
@@ -66,6 +75,57 @@ while read -r project version; do
   ALL+=("$project")
   VERSIONS[$project]="$version"
 done < "$PACKAGING/versions"
+
+# Mori renamed several repositories when they moved from cutefishos to
+# Morii-OS, so a project is not always spelled the same way in "versions" and
+# on disk. "project-map" beside this repository holds that pairing. A project
+# with no line in it, or no map file at all, is looked up under its own name,
+# which is how an unrenamed upstream workspace appears. Only the location is
+# remapped: project names, control files and package names are untouched, so
+# anything reading them upstream keeps working.
+declare -A LOCAL=()
+if [[ -f "$PACKAGING/project-map" ]]; then
+  while read -r project dir _; do
+    [[ -z "$project" || "$project" == \#* ]] && continue
+    if [[ -z "${VERSIONS[$project]:-}" ]]; then
+      echo "Warning: project-map lists $project, which is not in versions" >&2
+      continue
+    fi
+    LOCAL[$project]="$dir"
+  done < "$PACKAGING/project-map"
+fi
+
+# A project Mori has no sources for is written up in debian/<project>/MISSING.md.
+# Such a project is left out of every build, host and CI alike, and said so:
+# taking its code from upstream instead would publish someone else's work under
+# a Mori version number.
+declare -A GAP=()
+for project in "${ALL[@]}"; do
+  [[ -f "$PACKAGING/debian/$project/MISSING.md" ]] && GAP[$project]=true
+done
+
+if [[ "$MAP" == true ]]; then
+  status=0
+  for project in "${ALL[@]}"; do
+    dir="${LOCAL[$project]:-$project}"
+    if [[ -n "${GAP[$project]:-}" ]]; then
+      printf 'gap      %-28s no Mori sources; see debian/%s/MISSING.md\n' "$project" "$project"
+    elif [[ -f "$PACKAGING/debian/$project/upstream" ]]; then
+      printf 'tarball  %-28s built from pinned release tarballs, no checkout\n' "$project"
+    elif [[ "$(cat "$PACKAGING/debian/$project/debian/source/format" 2>/dev/null)" == "3.0 (native)" ]]; then
+      printf 'native   %-28s built from packaging alone, no checkout\n' "$project"
+    elif [[ ! -d "$SOURCES/$dir" ]]; then
+      printf 'MISSING  %-28s -> %s\n' "$project" "$dir"
+      status=1
+    elif ! git -C "$SOURCES/$dir" rev-parse --verify --quiet HEAD >/dev/null; then
+      printf 'NOCOMMIT %-28s -> %s is not a git checkout with a commit\n' "$project" "$dir"
+      status=1
+    else
+      printf 'ok       %-28s -> %-24s @ %s\n' "$project" "$dir" "$(git -C "$SOURCES/$dir" rev-parse --short HEAD)"
+    fi
+  done
+  exit "$status"
+fi
 
 for name in "$@" "${SKIP[@]}"; do
   [[ -n "${VERSIONS[$name]:-}" ]] || { echo "Error: $name is not in versions" >&2; exit 1; }
@@ -132,11 +192,20 @@ if [[ "$DEPENDENTS" == true ]]; then
 fi
 
 PROJECTS=()
+SKIPPED=()
 for project in "${ORDER[@]}"; do
+  [[ -n "${GAP[$project]:-}" ]] && { SKIPPED+=("$project"); continue; }
   [[ " ${SKIP[*]} " == *" $project "* ]] && continue
   if (( ${#NAMED[@]} == 0 )) || [[ " ${NAMED[*]} " == *" $project "* ]]; then
     PROJECTS+=("$project")
   fi
+done
+
+for project in "${NAMED[@]}"; do
+  [[ -z "${GAP[$project]:-}" ]] || {
+    echo "Error: $project is named explicitly but has no Mori sources; see debian/$project/MISSING.md" >&2
+    echo "       leaving it out of a build needs no option at all." >&2
+    exit 1; }
 done
 
 if [[ "$LIST" == true ]]; then
@@ -145,6 +214,17 @@ if [[ "$LIST" == true ]]; then
 fi
 
 echo "Build order: ${PROJECTS[*]}"
+if (( ${#SKIPPED[@]} > 0 )); then
+  echo "Skipped, no Mori sources: ${SKIPPED[*]}"
+  for project in "${SKIPPED[@]}"; do
+    echo "  see debian/$project/MISSING.md"
+  done
+fi
+
+if (( ${#PROJECTS[@]} == 0 )); then
+  echo "Nothing to build."
+  exit 0
+fi
 
 if [[ "$INSTALL" == true ]]; then
   command -v mk-build-deps >/dev/null && dpkg -s equivs >/dev/null 2>&1 \
@@ -201,7 +281,7 @@ install_built() {
 }
 
 for project in "${PROJECTS[@]}"; do
-  src="$SOURCES/$project"
+  src="$SOURCES/${LOCAL[$project]:-$project}"
   packaging="$PACKAGING/debian/$project/debian"
   changelog="$packaging/changelog"
 
@@ -215,7 +295,10 @@ for project in "${PROJECTS[@]}"; do
   fi
 
   if [[ "$native" == false && "$released" == false ]] && ! git -C "$src" rev-parse --verify --quiet HEAD >/dev/null; then
-    echo "Error: $src is not a Git checkout with a commit" >&2
+    echo "Error: $project resolves to $src, which is not a git checkout with a commit" >&2
+    echo "       project-map gives it the directory \"${LOCAL[$project]:-$project}\"; run debian/build.sh --map to see every resolution" >&2
+    echo "       if the checkout is missing on purpose, pass --skip $project; if Mori has" >&2
+    echo "       no repository for it at all, write that up in debian/$project/MISSING.md" >&2
     exit 1
   fi
 

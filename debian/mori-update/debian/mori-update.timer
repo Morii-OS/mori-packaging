@@ -1,0 +1,24 @@
+# mori-update.timer — how often an installed system asks the archive.
+
+[Unit]
+Description=Check for Mori OS updates daily
+Documentation=https://github.com/Morii-OS/mori-packaging
+
+[Timer]
+# A machine that is switched on for ten minutes a day still checks, and a machine
+# that was off when the last one was due checks once it is back: Persistent
+# catches up rather than waiting another 24 hours.
+OnBootSec=10min
+OnUnitActiveSec=24h
+Persistent=true
+# A published archive is a static file set, so a thousand systems asking at
+# 00:00 is a self-inflicted outage. Spreading them costs nothing.
+RandomizedDelaySec=3h
+AccuracySec=1min
+Unit=mori-update.service
+
+# An [Install] section is what makes debhelper enable the unit at install. The
+# service deliberately has none: it is a oneshot the timer starts, and enabling it
+# would also run a check on every boot whether or not the timer is wanted.
+[Install]
+WantedBy=timers.target

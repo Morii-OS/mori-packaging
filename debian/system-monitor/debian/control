@@ -1,19 +1,19 @@
 Source: cutefish-system-monitor
 Section: utils
 Priority: optional
-Maintainer: Reion Wong <reionwong@gmail.com>
+Maintainer: Mori OS <devel@morii-os.invalid>
 Build-Depends: cmake,
                debhelper-compat (= 13),
                cutefish-toolkit,
                libicu-dev,
                pkg-config
 Standards-Version: 4.7.2
-Homepage: https://github.com/cutefishos/system-monitor
+Homepage: https://github.com/Morii-OS/mori-system-monitor
 
 Package: cutefish-system-monitor
 Architecture: any
 Depends: cutefish-toolkit,
          ${misc:Depends},
          ${shlibs:Depends}
-Description: CutefishOS System Monitor
+Description: Mori OS system monitor
  Monitor CPU and memory usage and inspect running processes.

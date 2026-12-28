@@ -2,3 +2,10 @@
 
 %:
 	dh $@
+
+# debhelper installs into debian/<package> only while a source package has one binary stanza,
+# and into debian/tmp from two onwards - which is what the rename produced by adding the
+# cutefish-* transitional. This packaging names no .install file, so without the destdir below
+# the installed tree would stay in debian/tmp and mori-wallpapers would be built owning nothing.
+override_dh_auto_install:
+	dh_auto_install --destdir=debian/mori-wallpapers
