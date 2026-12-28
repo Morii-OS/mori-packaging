@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# Checks the version and metadata files a Mori release is made of, before anything is
+# built, signed or published.
+#
+#   debian/ci/check-versions.sh
+#
+# Why this exists: debian/build.sh compares a project's changelog against the versions
+# file only when that project is built, so a mismatch in a project nobody touched this
+# week sits unnoticed until the release tries to build it - and then fails in the middle
+# of a publish. Worse, three of these files can each state the release version on their
+# own: versions, the cutefish-desktop changelog (which becomes /usr/lib/os-release and is
+# what a running system reports as its installed version) and debian/release-info (which
+# becomes the available release in the signed index). Two of them agreeing and one being
+# left behind is exactly the state in which an update appears to work and the About page
+# contradicts it.
+#
+# So every claim is checked against every other, and the checks that would otherwise only
+# run inside a build run here instead. Nothing is installed, signed or pushed.
+#
+# Exit status: 0 when the tree is internally consistent, 1 when it is not.
+set -Eeuo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+tree="$(cd "$here/../.." && pwd)"
+cd "$tree"
+
+passed=0
+failed=0
+say() { printf '%s\n' "$*"; }
+ok() { passed=$((passed + 1)); say "  ok    $*"; }
+bad() { failed=$((failed + 1)); say "  FAIL  $*"; }
+
+# top_version <project>: the version string the changelog puts first.
+top_version() {
+  local changelog="debian/$1/debian/changelog"
+  [[ -r $changelog ]] || return 1
+  head -1 "$changelog" | sed -n 's/^[^ (]* (\([^)]*\)).*/\1/p'
+}
+
+say "== versions and changelogs agree =="
+declare -A WANT=()
+while read -r project version; do
+  [[ -n $project && ! $project =~ ^# ]] || continue
+  WANT[$project]="$version"
+  if [[ ! -d debian/$project ]]; then
+    bad "$project is in versions and has no debian/$project packaging"
+    continue
+  fi
+  if [[ ! -f debian/$project/debian/changelog ]]; then
+    # A project built from an upstream tarball keeps its changelog in the tarball, so
+    # there is nothing here to compare; build.sh brings it in at build time.
+    ok "$project $version: changelog comes from upstream, nothing local to contradict"
+    continue
+  fi
+  if ! top="$(top_version "$project")"; then
+    bad "$project has an unreadable debian/$project/debian/changelog"
+    continue
+  fi
+  # build.sh's own comparison: the changelog version with the Debian revision removed
+  # has to equal the versions file. Checked here with the same rule, so a change to one
+  # file cannot pass by disagreeing with the other in a way only a build would notice.
+  if [[ "${top%%-*}" != "$version" ]]; then
+    bad "$project: changelog says $top, versions says $version"
+    say "        debian/build.sh would refuse this at build time."
+  else
+    ok "$project $version"
+  fi
+done < versions
+
+say "== nothing is versioned that Mori does not package =="
+for project in "${!WANT[@]}"; do
+  if [[ ! -f debian/$project/debian/changelog && ! -d debian/$project ]]; then
+    bad "versions names $project, which is not a packaging directory"
+  fi
+done
+# The left column of project-map is a name from versions and has to be in it: build.sh
+# resolves a project through both files, and a name only in one of them is a project that
+# either cannot be found or is never built. The right column is a directory beside this
+# repository on a particular machine, so it is not checked for existing.
+while read -r name target; do
+  [[ -n $name && ! $name =~ ^# ]] || continue
+  [[ -n ${WANT[$name]:-} ]] || bad "project-map resolves $name, which versions does not version"
+done < project-map
+
+say "== the release version is one number in three places =="
+# os-release is what a running system says it is; release-info is what the signed index
+# says is available; the desktop changelog is where the first comes from. If the last two
+# disagree, the update works and the About page lies.
+desktop="$(top_version cutefish-desktop)"
+desktop="${desktop%%-*}"
+info_version="$(sed -n 's/^version:[[:space:]]*//p' debian/release-info | head -1)"
+info_suite="$(sed -n 's/^suite:[[:space:]]*//p' debian/release-info | head -1)"
+info_notes="$(sed -n 's/^notes:[[:space:]]*//p' debian/release-info | head -1)"
+info_date="$(sed -n 's/^date:[[:space:]]*//p' debian/release-info | head -1)"
+info_channel="$(sed -n 's/^channel:[[:space:]]*//p' debian/release-info | head -1)"
+
+if [[ -z $info_version ]]; then
+  bad "debian/release-info names no version"
+elif [[ $info_version == "$desktop" ]]; then
+  ok "the index and the delivered system both say $info_version"
+else
+  bad "debian/release-info says release $info_version while cutefish-desktop builds a system that reports $desktop"
+  say "        an installed system would be told $info_version is available and print $desktop as itself."
+fi
+
+if [[ $info_suite =~ ^(trixie-nightly|trixie-stable|trixie)$ ]]; then
+  ok "the release identity is staged for a suite Mori publishes ($info_suite)"
+else
+  bad "debian/release-info has suite=$info_suite, which is not one of the suites Mori publishes"
+fi
+
+if [[ $info_notes =~ ^https://github\.com/Morii-OS/mori-os/releases/tag/[^/]+$ ]]; then
+  if [[ -z $info_version || $info_notes == *"morios-$info_version"* ]]; then
+    ok "the notes URL is a Mori release tag naming this version"
+  else
+    bad "debian/release-info notes=$info_notes does not name version $info_version"
+    say "        a release page for a different version is worse than no link at all."
+  fi
+else
+  bad "debian/release-info notes=$info_notes is not a single Mori release tag page"
+fi
+
+if [[ $info_date =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+  ok "the release date is a plain ISO date ($info_date)"
+else
+  bad "debian/release-info date=$info_date is not YYYY-MM-DD"
+fi
+
+if [[ -z $info_channel || $info_channel =~ ^(nightly|stable|validation)$ ]]; then
+  ok "the channel is one Mori defines (${info_channel:-unset})"
+else
+  bad "debian/release-info channel=$info_channel is not nightly, stable or validation"
+fi
+
+say "== the security flags are well-formed and non-contradictory =="
+# A flag naming a version that is not being published is refused by publish.sh, which
+# cannot be reproduced here without building - the stamped versions only exist after a
+# build. What can be checked now is the rest: that every line can match at all, that no
+# package is flagged twice with different reasons, and that the named package is one Mori
+# actually ships.
+declare -A FLAGGED=()
+duplicates=0
+malformed=0
+unknown=0
+while read -r package version reason; do
+  [[ -n $package && ! $package =~ ^# ]] || continue
+  if [[ -z $version || -z $reason ]]; then
+    bad "$package: a security flag needs a version and a reason, got '$version $reason'"
+    malformed=$((malformed + 1))
+    continue
+  fi
+  if [[ -n ${FLAGGED[$package $version]:-} ]]; then
+    bad "$package $version is flagged twice: '${FLAGGED[$package $version]}' and '$reason'"
+    duplicates=$((duplicates + 1))
+    continue
+  fi
+  FLAGGED["$package $version"]="$reason"
+  if ! grep -rq "^Package: $package\$" debian/*/debian/control 2>/dev/null \
+     && ! grep -rq "^Source: $package\$" debian/*/debian/control 2>/dev/null; then
+    bad "$package is flagged but is not a package any packaging directory names"
+    unknown=$((unknown + 1))
+  fi
+done < debian/security-flags
+(( malformed )) || ok "every flag names a package, a version and a reason"
+(( duplicates )) || ok "no version is flagged with two different reasons"
+(( unknown )) || ok "every flagged package is one Mori packages"
+say "        ${#FLAGGED[@]} flag(s) staged."
+
+say "== AMD64 only, in the metadata and in the pipelines =="
+# Mori ships AMD64 and no other architecture. That is a product decision, so a pipeline
+# that still carries an arm64 matrix is a statement the release does not support, and an
+# index that offered one would be refused by publish-archive.sh after somebody had
+# already waited for the build.
+for workflow in .github/workflows/build.yml .github/workflows/iso.yml; do
+  [[ -f $workflow ]] || continue
+  if grep -Eq "^[[:space:]]*-?[[:space:]]*arch:[[:space:]]*arm64" "$workflow"; then
+    bad "$workflow still carries an arm64 matrix entry"
+    say "        Mori ships AMD64 only; an arm64 job is a build nobody installs."
+  elif grep -Eq "arch:[[:space:]]*amd64" "$workflow"; then
+    ok "$workflow builds amd64 and names no other architecture"
+  else
+    bad "$workflow declares no amd64 matrix, which means the architecture is implicit"
+  fi
+  if grep -Eq "for arch in .*arm64" "$workflow"; then
+    bad "$workflow loops over arm64 in a step"
+  fi
+done
+if grep -rn "arm64\|aarch64" debian/*/debian/rules debian/*/debian/control 2>/dev/null \
+   | grep -v "^Binary" | grep -q .; then
+  say "  note: arm64 appears in packaging files:"
+  grep -rn "arm64\|aarch64" debian/*/debian/rules debian/*/debian/control 2>/dev/null \
+    | sed 's/^/        /'
+fi
+
+say "== no secret is staged in the files a release reads =="
+if grep -rlEi "BEGIN (OPENSSH )?PRIVATE KEY|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9]{20,}|AWS_SECRET_ACCESS_KEY" \
+     debian/release-info debian/security-flags versions project-map debian/*/debian/changelog \
+     2>/dev/null | grep -q .; then
+  bad "a release metadata file contains something that looks like a private key or token"
+else
+  ok "release-info, security-flags, versions, project-map and the changelogs hold no key material"
+fi
+
+say
+say "check-versions: $passed passed, $failed failed"
+(( failed == 0 ))

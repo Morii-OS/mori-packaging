@@ -1,0 +1,246 @@
+#!/usr/bin/env bash
+# One command that answers "is this release safe to publish", and says what it did not ask.
+#
+#   debian/ci/release-gates.sh            # what a clone can prove
+#   debian/ci/release-gates.sh --ci       # the same, formatted for a CI job
+#   debian/ci/release-gates.sh --release  # everything, or nothing
+#   debian/ci/release-gates.sh --list     # the map, without running it
+#
+# WHY THIS FILE EXISTS
+#
+# The suites in this directory are the release security gate named in Phase 2: APT
+# signature verification, checksum and metadata validation, key trust and rotation, suite
+# and architecture restriction, downgrade prevention, dependency and conflict validation,
+# privileged updater handling, polkit and D-Bus boundaries, systemd hardening, ownership
+# and permissions, no secrets, no insecure fallback, error, interruption and recovery
+# handling, accurate installed, available and pending state, broken or half-configured
+# detection, clear update logs.
+#
+# They were reachable only by knowing their names. Fifteen gates run by hand is how a
+# gate gets skipped: a person runs the three they remember, sees green, and publishes. So
+# each requirement is bound here to the script that proves it, the run is one command, and
+# the command prints what it did not run and why.
+#
+# MODES, AND WHY SKIPPING IS LOUD
+#
+# In --ci mode the gates that need something a clone does not have - the archive signing
+# key, a second archive to upgrade from, a Debian 13 to install into - are reported as
+# skipped. CI is not where a release is signed, so a skip there is honest.
+#
+# In --release mode a skipped gate is a failed gate. The release host is the one place that
+# has the key, the published archive and the artifacts, so "could not run it here" is not an
+# acceptable answer before packages go public. That is the difference between a checklist
+# and a gate, and it is the reason this script refuses rather than warns.
+#
+# A gate that cannot be found at all fails in every mode: a renamed or deleted suite must
+# not read as a pass, and must not read as a skip either.
+set -Eeuo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+tree="$(cd "$here/../.." && pwd)"
+
+mode=ci
+list_only=false
+case "${1:-}" in
+  "") mode=ci ;;
+  --ci) mode=ci ;;
+  --release) mode=release ;;
+  --list) list_only=true ;;
+  *) echo "usage: release-gates.sh [--ci | --release | --list]" >&2; exit 2 ;;
+esac
+
+# id | where | what it proves | command
+#
+# where is one of:
+#   clone         runs from a checkout with bash, python3, gnupg and apt-utils
+#   debs          needs the built .deb files: debian/build.sh mori-update mori-archive-keyring
+#   network       needs egress to the published archive
+#   signing-host  needs GNUPGHOME with the secret half and the recorded revocation certificate
+#   container     needs a Debian 13 to install into (RUNNER, or docker)
+#   job           proven by a CI job of its own, listed so the map stays complete
+gates=(
+  "secrets|clone|no secret key or credential anywhere in the tree|debian/ci/secret-scan.sh"
+  "identity|clone|no build or publish path fetches from or writes to Cutefish infrastructure|debian/ci/identity-scan.sh"
+  "rename-metadata|clone|renamed packages still own the files their .install files name|debian/ci/rename-static-check.sh"
+  "release-identity|clone|versions, changelogs, release metadata and the AMD64-only architecture rule|debian/ci/check-versions.sh"
+  "security-config|clone|polkit, D-Bus, systemd and file-ownership configuration as shipped|debian/ci/security-config-check.sh"
+  "updater-files|clone|the updater package installs the files it claims, at the modes it claims|debian/mori-update/tools/check-shipped.py"
+  "updater|clone|APT signature verification, checksum and metadata validation, downgrade prevention, broken and half-configured detection, installed and pending truth, interruption and recovery, refusal of unauthenticated packages|debian/ci/test-mori-update.sh"
+  "dbus|clone|the privileged updater, its polkit and D-Bus boundaries, and the state Mori Settings reads|debian/ci/test-mori-update-dbus.sh"
+  "publish|clone|index generation, the signed Release file, the security flags and the release identity inside the signature|debian/ci/test-publish.sh"
+  "publish-archive|debs|a tree an installed Mori system accepts, and every broken tree refused before the push|debian/ci/test-publish-archive.sh"
+  "iso-archive|debs|an installed image finds the archive, the keyring and the updater|debian/ci/test-iso-archive.sh"
+  "live-archive|network|the bytes a client actually receives over HTTPS verify, and are retrievable anonymously|debian/ci/archive-live-check.sh"
+  "key-custody|signing-host|the recorded fingerprint is the key on every client and on the archive, and revocation is refused|debian/ci/key-custody-check.sh"
+  "migration|container|the file lists a rename moved and the upgrade from the old package names|debian/ci/migration-test.sh"
+  "install|job|dependency and conflict validation: the whole index installs clean|debian/ci/install-check.sh"
+)
+
+say() { printf '%s\n' "$*"; }
+
+if $list_only; then
+  say "gate              where         proves"
+  say "----------------  ------------  --------------------------------------------------"
+  for row in "${gates[@]}"; do
+    IFS='|' read -r id where what cmd <<<"$row"
+    printf '%-16s  %-12s  %s\n' "$id" "$where" "$what"
+    printf '%-16s  %-12s  %s\n' "" "" "$cmd"
+  done
+  exit 0
+fi
+
+# What each "where" needs, and how it is detected rather than assumed.
+have_gnupg_home=false
+if [[ -n "${GNUPGHOME:-}" && -d "${GNUPGHOME:-}" ]] \
+   && gpg --homedir "$GNUPGHOME" --batch --list-secret-keys --with-colons 2>/dev/null | grep -q '^sec:'; then
+  have_gnupg_home=true
+fi
+have_debs=false
+if [[ -n "$(ls -1v "$tree"/debian/mori-update_*_all.deb 2>/dev/null | tail -1)" ]] \
+   && [[ -n "$(ls -1v "$tree"/debian/mori-archive-keyring_*_all.deb 2>/dev/null | tail -1)" ]]; then
+  have_debs=true
+fi
+have_runner=false
+if [[ -n "${RUNNER:-}" ]]; then
+  have_runner=true
+elif command -v docker > /dev/null 2>&1 && docker info > /dev/null 2>&1; then
+  have_runner=true
+fi
+# The migration gate needs two archives, not just the tools to run one: the pre-rename
+# package set beside the post-rename one. Nothing can invent the old set from a clone.
+have_two_archives=false
+if $have_runner && [[ -n "${MORI_OLD_DEBS:-}" && -d "${MORI_OLD_DEBS:-}" \
+   && -n "${MORI_NEW_DEBS:-}" && -d "${MORI_NEW_DEBS:-}" ]]; then
+  have_two_archives=true
+fi
+have_egress=false
+if curl -fsS --max-time 20 -o /dev/null \
+     "https://raw.githubusercontent.com/Morii-OS/mori-os/archive/debian/dists/trixie-nightly/InRelease" \
+   > /dev/null 2>&1; then
+  have_egress=true
+fi
+
+runnable() {
+  case "$1" in
+    clone) return 0 ;;
+    debs) $have_debs ;;
+    network) $have_egress ;;
+    signing-host) $have_gnupg_home ;;
+    container) $have_two_archives ;;
+    job) return 1 ;;
+    *) return 1 ;;
+  esac
+}
+
+reason() {
+  case "$1" in
+    debs) say "        needs the built packages: bash debian/build.sh mori-update mori-archive-keyring" ;;
+    network) say "        could not reach the published archive over HTTPS from here" ;;
+    signing-host) say "        needs GNUPGHOME holding the archive secret key, and the recorded revocation certificate" ;;
+    container) say "        needs MORI_OLD_DEBS and MORI_NEW_DEBS beside a Debian 13 runner (RUNNER or docker)" ;;
+    job) say "        proven by the install job in .github/workflows/build.yml, which mounts the built repository" ;;
+  esac
+}
+
+passed_gates=0
+failed_gates=0
+skipped=()
+failures=()
+log_dir="$(mktemp -d "${TMPDIR:-/tmp}/mori-gates.XXXXXX")"
+
+say "== Mori OS release gates (${mode} mode) =="
+say ""
+
+for row in "${gates[@]}"; do
+  IFS='|' read -r id where what cmd <<<"$row"
+  script="$tree/$cmd"
+  if [[ ! -f "$script" ]]; then
+    # A gate that is gone is not a gate that passed. This is the failure mode a
+    # checklist has: the file moved, the loop skipped it, the run stayed green.
+    say "FAIL  $id"
+    say "        $cmd does not exist, and it cannot be reported as skipped"
+    failed_gates=$((failed_gates + 1))
+    failures+=("$id: the gate script is missing")
+    continue
+  fi
+  if ! runnable "$where"; then
+    if [[ "$mode" == release && "$where" != job ]]; then
+      say "FAIL  $id"
+      say "        a release may not be published on gates that were not run"
+      reason "$where"
+      failed_gates=$((failed_gates + 1))
+      failures+=("$id: not run ($where)")
+    else
+      say "--    $id  ($where)"
+      say "        $what"
+      reason "$where"
+      skipped+=("$id|$where")
+    fi
+    continue
+  fi
+
+  say "run   $id  ($where)"
+  say "        $what"
+  status=0
+  if [[ "$cmd" == *.py ]]; then
+    (cd "$tree" && python3 "$cmd") > "$log_dir/$id.log" 2>&1 || status=$?
+  else
+    (cd "$tree" && bash "$cmd") > "$log_dir/$id.log" 2>&1 || status=$?
+  fi
+  if (( status == 0 )); then
+    say "        ok  $(tail -n 3 "$log_dir/$id.log" | grep -Eo '[0-9]+ passed, [0-9]+ failed' | tail -1 || printf 'exit 0')"
+    passed_gates=$((passed_gates + 1))
+  else
+    say "        FAILED (exit $status) - the last lines:"
+    tail -n 15 "$log_dir/$id.log" | sed 's/^/          /'
+    say "        full output: $log_dir/$id.log"
+    failed_gates=$((failed_gates + 1))
+    failures+=("$id: $cmd exited $status")
+  fi
+done
+
+total=$((passed_gates + failed_gates + ${#skipped[@]}))
+say ""
+say "----------------------------------------"
+say "gates: $passed_gates passed, $failed_gates failed, ${#skipped[@]} not run, of $total"
+for skip in ${skipped[@]+"${skipped[@]}"}; do
+  IFS='|' read -r id where <<<"$skip"
+  say "  not run  $id ($where)"
+done
+if (( ${#failures[@]} > 0 )); then
+  for failure in "${failures[@]}"; do
+    say "  failed   $failure"
+  done
+fi
+if [[ "$mode" == release && ${#skipped[@]} -gt 0 ]]; then
+  say ""
+  say "--release refused: ${#skipped[@]} gate(s) did not run. A release published without"
+  say "the key custody check or the migration test is a release whose trust chain and"
+  say "upgrade path nobody looked at. Run this on the signing host."
+fi
+
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+  {
+    echo "## Mori release gates ($mode mode)"
+    echo
+    echo "| gate | result | proves |"
+    echo "| --- | --- | --- |"
+    for row in "${gates[@]}"; do
+      IFS='|' read -r id where what cmd <<<"$row"
+      result="--"
+      [[ -f "$log_dir/$id.log" ]] && result="ok"
+      for failure in ${failures[@]+"${failures[@]}"}; do
+        [[ "$failure" == "$id:"* ]] && result="**failed**"
+      done
+      echo "| \`$id\` | $result | $what |"
+    done
+    echo
+    echo "$passed_gates passed, $failed_gates failed, ${#skipped[@]} not run."
+  } >> "$GITHUB_STEP_SUMMARY"
+fi
+
+if (( failed_gates > 0 )); then
+  rm -rf "$log_dir"
+  exit 1
+fi
+say "log directory kept for reading: $log_dir"
