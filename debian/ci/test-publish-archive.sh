@@ -117,8 +117,12 @@ EOF
 done
 
 # publish.sh needs the signing key; the test uses the same key the archive is signed with
-# so that the signature check under test is the real one.
-signhome="${GNUPGHOME:-/root/.mori-keys/gnupg}"
+# so that the signature check under test is the real one. MORI_LAB_KEYRING is the name the
+# other two archive gates already use for the same home, and it comes first: a host that
+# keeps the published key somewhere other than GNUPGHOME currently runs those two against
+# that key and this one against GNUPGHOME, which is how a suite gets tested against a key
+# no client of it was built to trust.
+signhome="${MORI_LAB_KEYRING:-${GNUPGHOME:-/root/.mori-keys/gnupg}}"
 [[ -d $signhome/private-keys-v1.d ]] || {
   echo "no signing key in $signhome; publish.sh --sign cannot produce the fixture" >&2; exit 1; }
 
@@ -313,11 +317,22 @@ expect_ok "the unmodified keyring publishes again" publish x "$good" --dry-run
 
 # A payload that does not match the signed index.
 missing="$(make_suite missing)"
-victim="$(grep -m1 '^Filename: ' "$missing/$dists/main/binary-amd64/Packages" | cut -d' ' -f2)"
-[[ -n $victim ]] && rm -f "$missing/$victim"
+# `|| true` because under set -e and pipefail a grep that finds nothing would end the run
+# at this line with no message at all, and the reader would see a status and no explanation.
+victim="$(grep -m1 '^Filename: ' "$missing/$dists/main/binary-amd64/Packages" | cut -d' ' -f2 || true)"
+if [[ -z $victim ]]; then
+  echo "the fixture index names no Filename field, so there is nothing here to remove and" >&2
+  echo "the step below would pass for the wrong reason." >&2
+  exit 1
+fi
+rm -f "$missing/$victim"
 expect_fail "a package the index names but the tree does not have is refused" "missing" publish x "$missing" --dry-run
 tampered="$(make_suite tampered)"
-victim="$(grep -m1 '^Filename: ' "$tampered/$dists/main/binary-amd64/Packages" | cut -d' ' -f2)"
+victim="$(grep -m1 '^Filename: ' "$tampered/$dists/main/binary-amd64/Packages" | cut -d' ' -f2 || true)"
+if [[ -z $victim ]]; then
+  echo "the tampered fixture names no Filename field, so nothing could be appended to it." >&2
+  exit 1
+fi
 printf 'x' >> "$tampered/$victim"
 expect_fail "a .deb that no longer hashes to its index entry is refused" "not matching their recorded SHA-256" publish x "$tampered" --dry-run
 expect_ok "an intact tree publishes again" publish x "$good" --dry-run

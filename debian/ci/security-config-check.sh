@@ -117,7 +117,7 @@ else
   ok "every polkit action file parses"
 fi
 
-rows="$(grep -v '^UNPARSEABLE' <<<"$actions" | sed '/^$/d')"
+rows="$(grep -v '^UNPARSEABLE' <<<"$actions" | sed '/^$/d' || true)"
 count="$(wc -l <<<"$rows" | tr -d ' ')"
 if [[ "$count" -gt 0 ]]; then
   ok "$count polkit actions read"
@@ -179,9 +179,9 @@ fi
 
 # The service consults polkit by these exact ids; an action renamed here would make the
 # service refuse a caller who is entitled, or - worse - ask about an id nothing defines.
-granted="$(grep -oE 'org\.mori\.services\.softwareupdate\.[a-z]+' "$updater_dir/usr/lib/mori-update/mori-update-service" | sort -u)"
+granted="$(grep -oE 'org\.mori\.services\.softwareupdate\.[a-z]+' "$updater_dir/usr/lib/mori-update/mori-update-service" | sort -u || true)"
 declared="$(awk -F'|' '{ print $2 }' <<<"$rows" | sort -u)"
-undeclared="$(comm -23 <(printf '%s\n' "$granted") <(printf '%s\n' "$declared") | sed '/^$/d')"
+undeclared="$(comm -23 <(printf '%s\n' "$granted") <(printf '%s\n' "$declared") | sed '/^$/d' || true)"
 if [[ -n "$undeclared" ]]; then
   bad "every action the service asks about is declared in the policy"
   sed 's/^/      /' <<<"$undeclared" >&2
@@ -218,7 +218,7 @@ if has '^UNPARSEABLE' "$own"; then
 else
   ok "the bus policy parses as XML"
 fi
-grants="$(grep '|allow|org\.mori\.Services$' <<<"$own" | sed 's/^/      /')"
+grants="$(grep '|allow|org\.mori\.Services$' <<<"$own" | sed 's/^/      /' || true)"
 if [[ "$grants" == "      user=root|allow|org.mori.Services" && "$(grep -c '|allow|org\.mori\.Services$' <<<"$own")" == "1" ]]; then
   ok "only root may own org.mori.Services"
 else
@@ -441,9 +441,33 @@ else
 
   # tar -tv lists "mode owner/group size date time path": read the mode and the owner
   # out of the archive listing rather than the tree, since a rules file can change either.
-  entry_of() { grep -F " $1" <<<"$tar_listing" | head -1; }
+  # `|| true` because a path that is not in the package is an answer, not an error: this
+  # script runs under set -e and pipefail, and a grep that finds nothing would otherwise
+  # end the run at the line below the last one printed.
+  entry_of() { grep -F " $1" <<<"$tar_listing" | head -1 || true; }
   mode_of() { awk '{ print $1 }' <<<"$(entry_of "$1")"; }
   owner_of() { awk '{ print $2 }' <<<"$(entry_of "$1")"; }
+
+  # entry_any <path...>: the first of several candidate paths that the package does carry,
+  # printed as "<path>\t<listing line>", or nothing at all. debhelper installs
+  # a systemd unit under /usr/lib/systemd/system on a merged-usr host and under
+  # /lib/systemd/system on an older one, so which path is right depends on the machine that
+  # ran the build. Asking for one of them by name would mean the check quietly stopped
+  # existing the moment Mori was built somewhere else.
+  entry_any() {
+    local path line
+    for path in "$@"; do
+      if [[ -z "$path" ]]; then
+        continue
+      fi
+      line="$(entry_of "$path")"
+      if [[ -n "$line" ]]; then
+        printf '%s\t%s\n' "$path" "$line"
+        return 0
+      fi
+    done
+    return 0
+  }
   group_writable() {
     # The type letter and the owner triad are not what is being asked about: a regular
     # file -rw-r--r-- is writable by its owner and that is correct. Group and other bits
@@ -452,7 +476,9 @@ else
   }
 
   # The privileged entry points must be root-owned and not writable by a group, or the
-  # polkit gate above protects a file a user can rewrite.
+  # polkit gate above protects a file a user can rewrite. These two are not optional: a
+  # package that stopped carrying them would leave the updater running from nowhere, and
+  # the only thing a reader would see is a green gate.
   for path in ./usr/sbin/mori-update ./usr/lib/mori-update/mori-update-service; do
     if [[ -z "$(entry_of "$path")" ]]; then
       bad "$path is in the package"
@@ -467,18 +493,30 @@ else
   done
 
   # The bus and polkit configuration has to be readable by the daemons that parse it and
-  # writable by nobody but root, or a user can widen their own permissions.
-  for path in ./etc/dbus-1/system.d/org.mori.Services.conf \
-              ./usr/share/polkit-1/actions/org.mori.services.softwareupdate.policy \
-              ./usr/lib/systemd/system/mori-update-dbus.service \
-              ./lib/systemd/system/mori-update.service; do
-    entry="$(entry_of "$path")"
-    [[ -z "$entry" ]] && continue
-    mode="$(mode_of "$path")"
-    if [[ "$(owner_of "$path")" == "root/root" ]] && ! group_writable "$mode"; then
-      ok "$(basename "$path") is root-owned and not group- or world-writable ($mode)"
+  # writable by nobody but root, or a user can widen their own permissions. The two systemd
+  # units are named by both install locations a Debian build can produce, and a unit found
+  # in neither is a failure rather than a skip.
+  for spec in "org.mori.Services.conf|./etc/dbus-1/system.d/org.mori.Services.conf" \
+              "org.mori.services.softwareupdate.policy|./usr/share/polkit-1/actions/org.mori.services.softwareupdate.policy" \
+              "mori-update-dbus.service|./usr/lib/systemd/system/mori-update-dbus.service|./lib/systemd/system/mori-update-dbus.service" \
+              "mori-update.service|./usr/lib/systemd/system/mori-update.service|./lib/systemd/system/mori-update.service"; do
+    label="${spec%%|*}"
+    candidates="${spec#*|}"
+    IFS='|' read -r -a paths <<<"$candidates"
+    found="$(entry_any "${paths[@]}")"
+    if [[ -z "$found" ]]; then
+      bad "$label is in the package"
+      note "looked for it at: ${candidates//|/   and }"
+      continue
+    fi
+    path="${found%%$'\t'*}"
+    line="${found#*$'\t'}"
+    mode="$(awk '{ print $1 }' <<<"$line")"
+    owner="$(awk '{ print $2 }' <<<"$line")"
+    if [[ "$owner" == "root/root" ]] && ! group_writable "$mode"; then
+      ok "$label is root-owned and not group- or world-writable ($mode, $path)"
     else
-      bad "$(basename "$path") must be root-owned and not writable past the owner: $(owner_of "$path") $mode"
+      bad "$label must be root-owned and not writable past the owner: $owner $mode ($path)"
     fi
   done
 

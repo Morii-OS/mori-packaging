@@ -318,7 +318,7 @@ verify_home="$scratch/verify-home"; mkdir -m 700 -p "$verify_home"
 verify_log="$scratch/verify.log"
 gpg --homedir "$verify_home" --no-default-keyring --keyring "$shipped_keyring" \
   --batch --verify "$dists/InRelease" >"$verify_log" 2>&1 || true
-signer_key="$(grep -oE 'using [A-Za-z]+ key [0-9A-F]+' "$verify_log" | sed -n '1p' | awk '{print $NF}')"
+signer_key="$(grep -oE 'using [A-Za-z]+ key [0-9A-F]+' "$verify_log" | sed -n '1p' | awk '{print $NF}' || true)"
 [[ -n $signer_key ]] && ok "the archive is signed by key $signer_key" \
   || bad "the signing key cannot be read out of the verification output"
 grep -q 'Good signature' "$verify_log" \
@@ -540,7 +540,7 @@ if [[ "$date_lines" == 2 ]] && grep -q '^< Date: ' <<<"$release_diff"; then
 else
   bad "Release differs by $date_lines lines that are not just its date"
 fi
-published_date="$(grep -m1 '^Date:' "$scratch/republish-a/dists/$suite/Release")"
+published_date="$(grep -m1 '^Date:' "$scratch/republish-a/dists/$suite/Release" || true)"
 epoch_date="Date: $(date -u -d "@$republish_epoch" '+%a, %d %b %Y %H:%M:%S +0000')"
 if [[ "$published_date" == "$epoch_date" ]]; then
   bad "apt-ftparchive took its Date from SOURCE_DATE_EPOCH, so this control no longer measures what it says it does"

@@ -147,8 +147,33 @@ failed_gates=0
 skipped=()
 failures=()
 log_dir="$(mktemp -d "${TMPDIR:-/tmp}/mori-gates.XXXXXX")"
+# A CI run that ends in a failure deletes its own evidence, which is how a gate that died
+# for a reason nobody can read ends up being "fixed" by changing the gate. Where the caller
+# names a directory, the per-gate logs are kept there whatever the outcome.
+keep_logs="${MORI_GATE_LOG_DIR:-}"
 
 say "== Mori OS release gates (${mode} mode) =="
+
+# Which key the archive gates sign their fixtures with, stated before any of them runs. The
+# published archive key is the one every installed system pins, and a clone does not have
+# it; when the fingerprint below is not the published one, the signature gates are proving
+# verification behaviour and nothing about the published trust root.
+sign_home="${MORI_LAB_KEYRING:-${GNUPGHOME:-/root/.mori-keys/gnupg}}"
+if [[ -d "$sign_home/private-keys-v1.d" ]]; then
+  sign_fpr="$(gpg --homedir "$sign_home" --batch --list-secret-keys --with-colons 2>/dev/null \
+    | awk -F: '$1=="fpr"' | head -1 | cut -d: -f10)"
+  recorded="$(sed -n 's/^ *primary \{1,\}\([0-9A-F]\{40\}\).*/\1/p' "$tree/docs/APT-KEY-CUSTODY.md" 2>/dev/null | head -1)"
+  say "signing key available: ${sign_fpr:-unreadable} in $sign_home"
+  if [[ -n $recorded && $sign_fpr == "$recorded" ]]; then
+    say "  that is the published archive key recorded in docs/APT-KEY-CUSTODY.md."
+  else
+    say "  that is NOT the published archive key (${recorded:-unreadable}), so updater, publish"
+    say "  and publish-archive run against a fixture signed by a throwaway key. They prove that"
+    say "  a good signature is accepted and a bad one refused; they do not prove that Mori's"
+    say "  published key is the one clients trust. key-custody is the gate that binds that, and"
+    say "  it is a signing-host gate."
+  fi
+fi
 say ""
 
 for row in "${gates[@]}"; do
@@ -181,23 +206,54 @@ for row in "${gates[@]}"; do
 
   say "run   $id  ($where)"
   say "        $what"
+
+  # The three gates that publish a fixture suite sign it with the key in MORI_LAB_KEYRING, so
+  # the keyring their fixture system is told to trust has to be the package built from that
+  # same key. Where a host holds the published archive key the two are one file and nothing
+  # is overridden; where CI generated a throwaway pair, the fixture is named for those three
+  # gates only, inside their own subshell, so live-archive and iso-archive keep reading the
+  # keyring the tree actually ships.
+  gate_env=()
+  case "$id" in
+    updater|publish|publish-archive)
+      if [[ -n "${MORI_FIXTURE_KEYRING_DEB:-}" ]]; then
+        gate_env+=("MORI_KEYRING_DEB=$MORI_FIXTURE_KEYRING_DEB")
+        say "        keyring under test: $(basename "$MORI_FIXTURE_KEYRING_DEB") (fixture, not the shipped package)"
+      fi
+      ;;
+  esac
+
   status=0
   if [[ "$cmd" == *.py ]]; then
-    (cd "$tree" && python3 "$cmd") > "$log_dir/$id.log" 2>&1 || status=$?
+    (cd "$tree" && env ${gate_env[@]+"${gate_env[@]}"} python3 "$cmd") > "$log_dir/$id.log" 2>&1 || status=$?
   else
-    (cd "$tree" && bash "$cmd") > "$log_dir/$id.log" 2>&1 || status=$?
+    (cd "$tree" && env ${gate_env[@]+"${gate_env[@]}"} bash "$cmd") > "$log_dir/$id.log" 2>&1 || status=$?
   fi
   if (( status == 0 )); then
     say "        ok  $(tail -n 3 "$log_dir/$id.log" | grep -Eo '[0-9]+ passed, [0-9]+ failed' | tail -1 || printf 'exit 0')"
     passed_gates=$((passed_gates + 1))
   else
     say "        FAILED (exit $status) - the last lines:"
-    tail -n 15 "$log_dir/$id.log" | sed 's/^/          /'
+    tail -n 40 "$log_dir/$id.log" | sed 's/^/          /'
+    # A gate that dies without printing a FAIL line is the one failure mode this file exists
+    # to prevent, so say so rather than let 40 lines of ok stand in for an explanation.
+    if ! grep -q ' failed$' "$log_dir/$id.log"; then
+      say "        no summary line: the suite stopped before it finished counting, so this is"
+      say "        an abort inside $cmd, not a check that returned false. Read the whole log."
+    fi
     say "        full output: $log_dir/$id.log"
     failed_gates=$((failed_gates + 1))
     failures+=("$id: $cmd exited $status")
   fi
 done
+
+# The logs outlive the run when somewhere to put them was named, pass or fail: a green gate
+# whose numbers nobody kept is a claim, and a red gate whose log was deleted is a rumour.
+if [[ -n "$keep_logs" ]]; then
+  mkdir -p "$keep_logs"
+  cp -f "$log_dir"/*.log "$keep_logs/" 2>/dev/null || true
+  say "gate logs kept in: $keep_logs"
+fi
 
 total=$((passed_gates + failed_gates + ${#skipped[@]}))
 say ""
