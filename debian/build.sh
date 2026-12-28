@@ -360,7 +360,13 @@ for project in "${PROJECTS[@]}"; do
     tree="$OUT/$source-$version"
     rm -rf "$tree"
     mkdir -p "$tree"
-    cp -a "$packaging" "$tree/debian"
+    # A native package's source root is the whole project directory, not just
+    # its debian/ directory. mori-archive-keyring keeps the keyring and the
+    # deb822 source file beside debian/ and installs them with debian/*.install,
+    # so copying debian/ alone builds a package with no keyring in it - which
+    # dpkg-buildpackage reports as a warning, not an error, and an installed
+    # system discovers as an archive it cannot authenticate.
+    cp -a "$PACKAGING/debian/$project/." "$tree/"
     if [[ "$SNAPSHOT" == true ]]; then
       (cd "$tree" && DEBEMAIL="$(dpkg-parsechangelog -S Maintainer)" \
         dch --newversion "$version" --distribution UNRELEASED \
