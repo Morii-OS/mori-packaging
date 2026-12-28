@@ -1,0 +1,698 @@
+name: Build packages
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - iso/**
+      - web/**
+      - .github/workflows/iso.yml
+      - .github/workflows/pages.yml
+  schedule:
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+    inputs:
+      everything:
+        description: Rebuild every package, changed or not
+        type: boolean
+        default: false
+      publish:
+        description: Publish to the archive bucket, which no automatic run does
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages
+  cancel-in-progress: false
+
+env:
+  SUITE: trixie-nightly
+  # Mori's own archive, published by debian/publish-archive.sh to the archive branch of
+  # the release repository and served over HTTPS from that branch. It is live: run 5203065
+  # ... nothing here is a placeholder.
+  #
+  #   PUBLISHED is the archive this workflow compares against to decide what changed and
+  #   the one it takes unchanged packages from. It used to be empty because Mori had no
+  #   archive, and every project was rebuilt from source on every run as a result. Pointing
+  #   it at the upstream project's host would have been worse: a Mori index built from
+  #   cutefishos-signed .debs, and Mori commits hidden behind someone else's change
+  #   detection.
+  #
+  #   The archive URI is not a workflow decision. mori-archive-keyring ships it as a
+  #   conffile, because an image that bakes the URL in at build time can only be moved by
+  #   reinstalling it. debian/ci/publish-archive-job.sh refuses a publish where the two
+  #   disagree, so this value cannot drift from what installed systems ask for.
+  PUBLISHED: https://raw.githubusercontent.com/Morii-OS/mori-os/archive/debian
+  # Where that archive is published and how, read by debian/ci/publish-archive-job.sh.
+  # BUCKET is gone rather than left empty: the Publish job no longer syncs to object
+  # storage, because there is no R2 account, no credentials and no domain in this
+  # organisation (docs/ARCHIVE-HOSTING.md section 6 records the measurements). The R2 path
+  # is the intended destination once one exists, and moving is then a keyring update plus a
+  # CI variable, not a redesign.
+  ARCHIVE_REMOTE: https://github.com/Morii-OS/mori-os.git
+  ARCHIVE_BRANCH: archive
+  ARCHIVE_PREFIX: debian
+
+jobs:
+  # Nothing below runs until these pass, because both fail in a way a build cannot see.
+  #
+  # A rename that moves a Package: line and not the debian/<name>.install beside it builds,
+  # uploads and installs a package that owns no files at all: debhelper reads the install
+  # file named after the binary package and ignores the old one without a word. The check
+  # reads the control files and the rename list, so it costs seconds instead of an hour of
+  # compiling a green artifact that ships nothing.
+  #
+  # The identity scan is the Phase 4 package-independence gate, and it belongs in CI rather
+  # than in a report because the last time this repository was checked by reading, main's
+  # workflow fetched every project from github.com/cutefishos and named download.cutefish.org
+  # as its publish target while the README said the opposite. If a restored URL or a pasted
+  # bucket name reappears, the build stops here.
+  identity:
+    name: Package identity
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Check the rename metadata
+        run: debian/ci/rename-static-check.sh
+
+      - name: Check no build or publish path points at Cutefish infrastructure
+        run: debian/ci/identity-scan.sh
+
+      # The archive key's secret half must never be in a repository, and this is the
+      # repository whose whole purpose is to ship its public half. The scan reads
+      # every key-shaped file with gpg rather than guessing at bytes, and fires on a
+      # planted key of its own before it reports anything clean.
+      - name: Check the tree holds no secret key material
+        run: debian/ci/secret-scan.sh
+
+      # The image's ability to update itself is decided here, not at install time: the
+      # chroot hook writes the apt source every installed system ends up with, and
+      # iso/build.sh decides whether a build starts at all. Both are driven against
+      # fixture trees and a stubbed live-build, so this needs no key, no network and no
+      # image build - which is why it can run on every push rather than only on a
+      # maintainer's machine.
+      - name: Check the ISO archive wiring
+        run: debian/ci/test-iso-archive.sh
+
+  changes:
+    name: Changes
+    needs: identity
+    runs-on: ubuntu-24.04
+    outputs:
+      changed: ${{ steps.compare.outputs.changed }}
+      commits: ${{ steps.compare.outputs.commits }}
+      build: ${{ steps.compare.outputs.build }}
+      published: ${{ steps.compare.outputs.published }}
+      projects: ${{ steps.compare.outputs.projects }}
+      webkit: ${{ steps.compare.outputs.webkit }}
+      reuse: ${{ steps.compare.outputs.reuse }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check the workflow quoting
+        run: |
+          # A run block that hands a container script to bash -c '...' ends at the
+          # first apostrophe inside it, including one in a comment, and what is left
+          # of the script then runs on the runner instead of in the container. The
+          # container scripts are files in this repository, so an inlined one is a
+          # bug that looks like a missing package, not a style choice.
+          if hits="$(grep -rn -e "[b]ash -e[a-z]*o pipefail -c '" .github/workflows)"; then
+            printf '%s\n' "$hits"
+            echo "Move the script into debian/ci/ or iso/ and run it by path." >&2
+            exit 1
+          fi
+
+      - name: Compare with the published build
+        id: compare
+        env:
+          EVERYTHING: ${{ inputs.everything }}
+        run: |
+          echo "packaging $GITHUB_SHA" > commits
+          gaps=()
+          while read -r project _; do
+            [[ -z "$project" || "$project" == \#* ]] && continue
+            grep -qs native "debian/$project/debian/source/format" && continue
+            # Built from a pinned release, which the packaging commit names.
+            [[ -f "debian/$project/upstream" ]] && continue
+            # Mori renamed several repositories, so which repository a project is
+            # built from comes from project-map. A project without a Mori
+            # repository is reported and skipped; it is never quietly fetched
+            # from cutefishos in its place, because that would publish upstream
+            # code under a Mori version number.
+            if ! msg="$(debian/project-source.sh "$project" 2>&1)"; then
+              echo "skip $project: $msg"
+              [[ -f "debian/$project/MISSING.md" ]] && gaps+=("$project")
+              continue
+            fi
+            url="$(printf '%s' "$msg" | cut -f1)"
+            echo "$project $(git ls-remote "$url" HEAD | cut -f 1)" >> commits
+          done < versions
+          cat commits
+
+          # With no Mori archive to compare against, nothing is "unchanged" and
+          # every project is built from Mori sources.
+          if [[ -n "$PUBLISHED" ]]; then
+            curl -fsSL "$PUBLISHED/dists/$SUITE/commits" > published-commits || : > published-commits
+            curl -fsSL "$PUBLISHED/dists/$SUITE/main/source/Sources.xz" | xz -d > published-sources || : > published-sources
+          else
+            : > published-commits
+            : > published-sources
+            echo "No Mori archive is configured; building every project from Morii-OS sources."
+          fi
+          published="$(awk '$1 == "packaging" { print $2 }' published-commits)"
+
+          # Everything is built when there is no publish to compare with, or
+          # when what every package is built with changed. debian/ci holds the
+          # container scripts the packages are built in, so it counts as that.
+          everything=false
+          if [[ "$EVERYTHING" == true || -z "$published" || ! -s published-sources ]] \
+             || ! git cat-file -e "$published^{commit}" 2>/dev/null \
+             || ! git diff --quiet "$published" HEAD -- versions debian/build.sh debian/ci; then
+            everything=true
+          fi
+
+          # Otherwise a project is built when its commit or its packaging moved
+          # since the last publish, or when the publish lacks it; build.sh adds
+          # every project built against one of those. The rest are taken from
+          # the publish as they are.
+          changed=()
+          republish=false
+          if [[ "$everything" == false ]]; then
+            while read -r project _; do
+              [[ -z "$project" || "$project" == \#* ]] && continue
+              source="$(sed -n 's/^Source: //p' "debian/$project/debian/control")"
+              if ! grep -qx "Package: $source" published-sources \
+                 || ! git diff --quiet "$published" HEAD -- "debian/$project" \
+                 || [[ "$(grep "^$project " commits)" != "$(grep "^$project " published-commits)" ]]; then
+                changed+=("$project")
+              fi
+            done < versions
+
+            # A change to how the repository is put together publishes it
+            # again, even with nothing to build.
+            if ! git diff --quiet "$published" HEAD -- debian/publish.sh debian/fetch-published.sh .github/workflows/build.yml; then
+              republish=true
+            fi
+          fi
+
+          if [[ "$everything" == true ]]; then
+            projects="$(debian/build.sh --list)"
+          elif (( ${#changed[@]} > 0 )); then
+            projects="$(debian/build.sh --list --dependents "${changed[@]}")"
+          else
+            projects=
+          fi
+
+          webkit=false
+          build=()
+          for project in $projects; do
+            if [[ "$project" == cutefish-webkit ]]; then
+              webkit=true
+            else
+              build+=("$project")
+            fi
+          done
+
+          # What is neither built here nor buildable at all is missing from the
+          # publish, not reused from it; a documented gap has no package to take.
+          reuse=()
+          while read -r project _; do
+            [[ -z "$project" || "$project" == \#* ]] && continue
+            [[ " ${gaps[*]} " == *" $project "* ]] && continue
+            [[ " $projects " == *" $project "* ]] || reuse+=("$project")
+          done < versions
+
+          if [[ -n "$projects" || "$republish" == true ]]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+          echo "projects=${build[*]}" >> "$GITHUB_OUTPUT"
+          echo "webkit=$webkit" >> "$GITHUB_OUTPUT"
+          echo "reuse=${reuse[*]}" >> "$GITHUB_OUTPUT"
+          {
+            echo "Built: ${projects:-nothing}"
+            echo
+            echo "Taken from the last publish: ${reuse[*]:-nothing}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "build=$(date -u +%Y%m%d%H%M%S)" >> "$GITHUB_OUTPUT"
+          {
+            echo "commits<<EOF"
+            cat commits
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+
+  # Every architecture builds the same commits, the ones listed above.
+  build:
+    name: Debian 13 ${{ matrix.arch }}
+    needs: changes
+    if: needs.changes.outputs.projects != ''
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
+    strategy:
+      # Mori OS ships AMD64 only, so this matrix has one entry. Building an
+      # architecture Mori neither installs nor boots would put it in the archive
+      # index and on the download page, which is how a project comes to
+      # "support" something nobody has ever started.
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          df -h /
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          path: packaging
+
+      - name: Check out the projects
+        env:
+          COMMITS: ${{ needs.changes.outputs.commits }}
+          PROJECTS: ${{ needs.changes.outputs.projects }}
+        run: |
+          echo "$COMMITS" | while read -r project commit; do
+            [[ " $PROJECTS " == *" $project "* ]] || continue
+            # Checked out under the Mori directory name, which is what
+            # debian/build.sh resolves through project-map. The two must agree or
+            # the build cannot find its own sources.
+            if ! msg="$(packaging/debian/project-source.sh "$project" 2>&1)"; then
+              echo "cannot resolve $project: $msg" >&2
+              exit 1
+            fi
+            dir="$(printf '%s' "$msg" | cut -f2)"
+            url="$(printf '%s' "$msg" | cut -f1)"
+            git init --quiet "$dir"
+            git -C "$dir" fetch --quiet --depth 1 "$url" "$commit"
+            git -C "$dir" checkout --quiet --detach FETCH_HEAD
+          done
+
+      # Skia's GN binary is built for the runner's architecture. The directory is
+      # the Mori checkout name that project-map resolves cutefish-toolkit to.
+      - name: Cache Skia
+        if: contains(format(' {0} ', needs.changes.outputs.projects), ' cutefish-toolkit ')
+        uses: actions/cache@v6
+        with:
+          path: mori-toolkit/third_party/skia
+          key: skia-${{ matrix.arch }}-${{ hashFiles('mori-toolkit/scripts/fetch-skia.sh') }}
+
+      - name: Fetch Skia
+        if: contains(format(' {0} ', needs.changes.outputs.projects), ' cutefish-toolkit ')
+        run: mori-toolkit/scripts/fetch-skia.sh
+
+      - name: Fetch PDFium
+        if: contains(format(' {0} ', needs.changes.outputs.projects), ' cutefish-framework ')
+        run: mori-framework/scripts/fetch-pdfium.sh
+
+      - name: Build
+        env:
+          BUILD: ${{ needs.changes.outputs.build }}
+          PROJECTS: ${{ needs.changes.outputs.projects }}
+          REUSE: ${{ needs.changes.outputs.reuse }}
+        run: |
+          docker run --rm \
+            -v "$PWD:/work" \
+            -w /work \
+            -e BUILD \
+            -e PROJECTS \
+            -e REUSE \
+            -e SUITE \
+            -e PUBLISHED \
+            debian:trixie \
+            bash -euo pipefail /work/packaging/debian/ci/build-packages.sh
+          sudo chown -R "$(id -u):$(id -g)" packaging/out
+
+      # Most of these packages are configured with -DBUILD_TESTING=OFF, so a
+      # green artifact means compiled and installed and nothing more. The
+      # classification is read out of the rules files rather than asserted here,
+      # so it cannot go out of date.
+      - name: Say what this build tested
+        env:
+          PROJECTS: ${{ needs.changes.outputs.projects }}
+        run: packaging/debian/ci/test-status.sh $PROJECTS
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: packages-${{ matrix.arch }}
+          path: |
+            packaging/out/debian/*
+            !packaging/out/debian/*-dbgsym_*
+          if-no-files-found: error
+          retention-days: 7
+
+  # WebKit takes hours to build, so it has a job of its own, and a build that
+  # did not reach the publish is kept for the next run.
+  webkit:
+    name: WebKit ${{ matrix.arch }}
+    needs: changes
+    if: needs.changes.outputs.webkit == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    strategy:
+      # Mori OS ships AMD64 only, so this matrix has one entry. Building an
+      # architecture Mori neither installs nor boots would put it in the archive
+      # index and on the download page, which is how a project comes to
+      # "support" something nobody has ever started.
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          path: packaging
+
+      - name: Find the commit
+        id: commit
+        env:
+          COMMITS: ${{ needs.changes.outputs.commits }}
+        run: echo "commit=$(echo "$COMMITS" | awk '$1 == "cutefish-webkit" { print $2 }')" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the packages
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: packaging/out/debian
+          key: webkit-${{ matrix.arch }}-${{ steps.commit.outputs.commit }}-${{ hashFiles('packaging/debian/cutefish-webkit/**', 'packaging/debian/build.sh') }}
+
+      - name: Free disk space
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          df -h /
+
+      - name: Check out WebKit
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          COMMIT: ${{ steps.commit.outputs.commit }}
+        run: |
+          git init --quiet mori-webkit
+          git -C mori-webkit fetch --quiet --depth 1 "$(packaging/debian/project-source.sh cutefish-webkit | cut -f1)" "$COMMIT"
+          git -C mori-webkit checkout --quiet --detach FETCH_HEAD
+
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          BUILD: ${{ needs.changes.outputs.build }}
+        run: |
+          docker run --rm \
+            -v "$PWD:/work" \
+            -w /work \
+            -e BUILD \
+            debian:trixie \
+            bash -euo pipefail /work/packaging/debian/ci/build-webkit.sh
+          sudo chown -R "$(id -u):$(id -g)" packaging/out
+          rm -f packaging/out/debian/*-dbgsym_*
+
+      # Runs whether or not this job built anything: the point is that neither a
+      # cache replay nor this build is evidence that WebKit's tests ran, and
+      # debian/cutefish-webkit/debian/rules empties its test step outright.
+      - name: Say what this build tested
+        run: packaging/debian/ci/test-status.sh cutefish-webkit
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: webkit-${{ matrix.arch }}
+          path: packaging/out/debian/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # The build jobs may have been skipped, which by default skips every job
+  # after them.
+  repository:
+    name: Repository
+    needs: [changes, build, webkit]
+    if: >-
+      !cancelled()
+      && needs.changes.outputs.changed == 'true'
+      && !contains(needs.*.result, 'failure')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          path: packaging
+
+      - name: Download packages
+        if: needs.build.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          pattern: packages-*
+          path: out
+
+      - name: Download WebKit
+        if: needs.webkit.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          pattern: webkit-*
+          path: out
+
+      - name: Add WebKit
+        run: |
+          for arch in amd64; do
+            mkdir -p "out/packages-$arch"
+            if [[ -d "out/webkit-$arch" ]]; then
+              cp "out/webkit-$arch"/* "out/packages-$arch/"
+            fi
+          done
+
+      - name: Take the rest from the last publish
+        if: needs.changes.outputs.reuse != ''
+        env:
+          REUSE: ${{ needs.changes.outputs.reuse }}
+          COMPARED: ${{ needs.changes.outputs.published }}
+        run: |
+          if [[ -z "$PUBLISHED" ]]; then
+            echo "Nothing is configured to reuse packages from." >&2
+            exit 1
+          fi
+          # A run re-run after a later publish would mix its packages with
+          # ones built against newer dependencies.
+          current="$(curl -fsSL "$PUBLISHED/dists/$SUITE/commits" | awk '$1 == "packaging" { print $2 }')"
+          if [[ "$current" != "$COMPARED" ]]; then
+            echo "The repository was published again since this run compared with it; start a new run." >&2
+            exit 1
+          fi
+          packaging/debian/fetch-published.sh "$PUBLISHED" "$SUITE" published $REUSE
+
+      # The amd64 build provides the sources and the Architecture: all
+      # packages.
+      - name: Updater test
+        if: needs.build.result == 'success'
+        env:
+          SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          # The updater is what decides whether an installed system believes this
+          # archive, so it is tested against the archive and the keyring this run
+          # built, before either is uploaded. It needs a signing key: with none it
+          # fails rather than testing against a fixture nobody publishes with.
+          docker run --rm \
+            -v "$PWD:/work" \
+            -w /work \
+            -e SIGNING_KEY \
+            -e SUITE \
+            debian:trixie \
+            bash -euo pipefail /work/packaging/debian/ci/run-updater-test.sh
+
+      - name: Index
+        env:
+          SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+          # The escape hatch for a scratch archive. It is a repository variable
+          # rather than a secret so that what it means is visible on the
+          # Variables page, and it is empty by default: a nightly with no signing
+          # key configured fails at index-repository.sh instead of publishing an
+          # archive no installed system will accept.
+          ALLOW_UNSIGNED: ${{ vars.ALLOW_UNSIGNED }}
+        run: |
+          # Built packages first, then the ones taken
+          # from the last publish.
+          inputs=()
+          if [[ -d published ]]; then
+            inputs+=(--add published)
+          fi
+          inputs+=("$SUITE" repo)
+          for arch in amd64; do
+            if compgen -G "out/packages-$arch/*.changes" > /dev/null; then
+              inputs+=("out/packages-$arch")
+            fi
+          done
+
+          docker run --rm \
+            -v "$PWD:/work" \
+            -w /work \
+            -e SIGNING_KEY \
+            -e SUITE \
+            -e ALLOW_UNSIGNED \
+            -e INPUTS="${inputs[*]}" \
+            debian:trixie \
+            bash -euo pipefail /work/packaging/debian/ci/index-repository.sh
+
+      - name: Checksums
+        env:
+          COMMITS: ${{ needs.changes.outputs.commits }}
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" repo
+          echo "$COMMITS" > "repo/dists/$SUITE/commits"
+          (cd repo && find "pool/$SUITE" -type f | sort | xargs sha256sum) > "repo/dists/$SUITE/SHA256SUMS"
+          cat "repo/dists/$SUITE/SHA256SUMS"
+          {
+            echo "## Commits"
+            echo '```'
+            cat "repo/dists/$SUITE/commits"
+            echo '```'
+            echo "## SHA-256"
+            echo '```'
+            cat "repo/dists/$SUITE/SHA256SUMS"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-checksums: repo/dists/${{ env.SUITE }}/SHA256SUMS
+
+      - name: Upload repository
+        uses: actions/upload-artifact@v7
+        with:
+          name: mori-debian-13
+          path: repo/
+          if-no-files-found: error
+          retention-days: 7
+
+  # A clean system on each architecture installs the desktop from the new
+  # repository, checking its signature too, before anything is published.
+  install:
+    name: Install ${{ matrix.arch }}
+    needs: repository
+    if: ${{ !cancelled() && needs.repository.result == 'success' }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      # Mori OS ships AMD64 only, so this matrix has one entry. Building an
+      # architecture Mori neither installs nor boots would put it in the archive
+      # index and on the download page, which is how a project comes to
+      # "support" something nobody has ever started.
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          path: packaging
+
+      - name: Download repository
+        uses: actions/download-artifact@v8
+        with:
+          name: mori-debian-13
+          path: repo
+
+      - name: Install
+        run: |
+          signed=trusted=yes
+          if [[ -f "repo/dists/$SUITE/InRelease" ]]; then
+            signed=signed-by=/repo/mori.asc
+          fi
+          docker run --rm \
+            -v "$PWD/repo:/repo:ro" \
+            -v "$PWD/packaging:/packaging:ro" \
+            -e SUITE \
+            -e SIGNED="$signed" \
+            -e DEBIAN_FRONTEND=noninteractive \
+            debian:trixie \
+            bash -euo pipefail /packaging/debian/ci/install-check.sh
+
+  publish:
+    name: Publish
+    needs: install
+    # No run that nobody asked for touches the archive: not a push, not the
+    # nightly schedule, not even one where every secret is configured. Packages
+    # and ISOs are published by a dispatch with the publish box ticked.
+    if: ${{ !cancelled() && needs.install.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.publish }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          path: packaging
+
+      - name: Download repository
+        uses: actions/download-artifact@v8
+        with:
+          name: mori-debian-13
+          path: repo
+
+      - name: Publish
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+          ARCHIVE_PUSH_TOKEN: ${{ secrets.ARCHIVE_PUSH_TOKEN }}
+        run: |
+          # All the logic is in debian/ci/publish-archive-job.sh so it can be run and tested
+          # outside a workflow. In order, and none of it optional:
+          #
+          #   the secret in APT_SIGNING_KEY is the key mori-archive-keyring ships;
+          #   debian/ci/test-publish-archive.sh against the packages in this tree;
+          #   the URI about to be written is the URI the keyring tells installed systems
+          #   to read;
+          #   one orphan commit force-pushed to $ARCHIVE_BRANCH, refspec named only from
+          #   that variable, with the token in a credential helper rather than a URL;
+          #   debian/ci/archive-live-check.sh against the host, which fetches every
+          #   package over HTTPS, verifies the signature, runs real apt and runs
+          #   mori-update's own verification.
+          #
+          # A missing APT_SIGNING_KEY or ARCHIVE_PUSH_TOKEN fails here. The job no longer
+          # skips quietly when its prerequisites are absent, which is what let a nightly
+          # report success while publishing nothing.
+          #
+          # web/publish.sh is not called: it renders a front page into an R2 bucket, Mori
+          # has no bucket, and the real front page is the Mori-Web GitHub Pages site, whose
+          # download manifest is built from GitHub Releases. See docs/ARCHIVE-HOSTING.md.
+          packaging/debian/ci/publish-archive-job.sh
+
+      # A run started with the workflow's own token is the one kind that may
+      # start another workflow.
+      - name: Build the ISO
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run iso.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
+
+      # A repository built on the packages published here rebuilds its own
+      # once they are out; it and the token that may start it are secrets.
+      - name: Start the build that follows
+        env:
+          GH_TOKEN: ${{ secrets.FOLLOW_UP_TOKEN }}
+          REPOSITORY: ${{ secrets.FOLLOW_UP_REPOSITORY }}
+        run: |
+          if [[ -z "$GH_TOKEN" || -z "$REPOSITORY" ]]; then
+            echo "No build follows this one; skipping."
+            exit 0
+          fi
+          gh workflow run package.yml --repo "$REPOSITORY" --ref main -f only-when-changed=true

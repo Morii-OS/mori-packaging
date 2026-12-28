@@ -1,0 +1,271 @@
+name: Build ISO
+
+# Build packages starts it after each publish.
+on:
+  push:
+    branches: [main]
+    paths:
+      - iso/**
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the ISO to the download bucket, which no automatic run does
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Mori has no download bucket yet. The value here was Cutefish's own, kept as an
+# empty name: with a bucket unset nothing can be uploaded to it, and a copied R2
+# credential cannot write to, or prune, someone else's nightly downloads.
+env:
+  BUCKET: ""
+
+concurrency:
+  group: iso
+  cancel-in-progress: false
+
+jobs:
+  # Every artifact of a run names itself after this one start time, so the ISO,
+  # its checksum and its package list are recognisably the same build.
+  stamp:
+    name: Build time
+    runs-on: ubuntu-24.04
+    outputs:
+      stamp: ${{ steps.stamp.outputs.stamp }}
+
+    steps:
+      - name: Stamp
+        id: stamp
+        run: echo "stamp=$(date -u +%Y%m%d-%H%M)" >> "$GITHUB_OUTPUT"
+
+  # Whether a Mori image can be assembled at all. live-build needs an APT archive
+  # carrying Mori's packages. Mori now runs one: debian/publish-archive.sh pushes
+  # a signed suite to Morii-OS/mori-os, and the URI of that archive is the one
+  # mori-archive-keyring ships, so it is read from there rather than from a
+  # variable that may or may not have been set. The repository variable
+  # MORI_APT_LINE still overrides it - which matters when an image is deliberately
+  # built against a staging archive. It was once hard-coded to another project's
+  # archive, so an image named for Mori was installed from packages Mori neither
+  # built nor signed; that is what the guard below is for.
+  archive:
+    name: Mori archive
+    runs-on: ubuntu-24.04
+    outputs:
+      buildable: ${{ steps.check.outputs.buildable }}
+      line: ${{ steps.check.outputs.line }}
+      key: ${{ steps.check.outputs.key }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Check
+        id: check
+        env:
+          ARCHIVE_LINE: ${{ vars.MORI_APT_LINE }}
+          ARCHIVE_KEY: ${{ vars.MORI_APT_KEY }}
+        run: |
+          if [[ -z "$ARCHIVE_LINE" ]]; then
+            # The archive Mori operates, as its own keyring package describes it.
+            ARCHIVE_LINE="$(bash debian/archive.sh line)"
+            ARCHIVE_KEY="$(bash debian/archive.sh key)"
+          fi
+          if [[ -z "$ARCHIVE_LINE" ]]; then
+            echo "buildable=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "## No Mori APT archive"
+              echo
+              echo "\`debian/archive.sh\` produced no \`deb\` line, so the image has nothing"
+              echo "to install Mori's packages from. The build job below is skipped rather"
+              echo "than run against another project's repository, and a skipped job is not"
+              echo "a built image."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          case "$ARCHIVE_LINE" in
+            *cutefish*)
+              echo "MORI_APT_LINE names an archive Mori does not operate." >&2
+              exit 1
+              ;;
+          esac
+          echo "buildable=true" >> "$GITHUB_OUTPUT"
+          echo "line=$ARCHIVE_LINE" >> "$GITHUB_OUTPUT"
+          echo "key=$ARCHIVE_KEY" >> "$GITHUB_OUTPUT"
+          echo "Building the image from: $ARCHIVE_LINE" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Debian 13 ${{ matrix.arch }}
+    needs: [stamp, archive]
+    if: needs.archive.outputs.buildable == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      # AMD64 only, which is what Mori installs, boots and validates. Mori OS
+      # ships no other architecture, so there is no image of one: an ISO nobody
+      # has started is not a supported platform.
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          df -h /
+
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Name
+        env:
+          STAMP: ${{ needs.stamp.outputs.stamp }}
+        run: |
+          version="$(awk '$1 == "cutefish-desktop" { print $2 }' versions)"
+          echo "NAME=mori-$version-nightly-$STAMP-${{ matrix.arch }}" >> "$GITHUB_ENV"
+          # One time for the name, the image and the comparison. A build stamped
+          # from the clock cannot be told from a rebuild of the same inputs, which
+          # is the only way to find out whether the pipeline is reproducible.
+          # %Y%m%d-%H%M does not parse as a date anywhere, so it is split by hand.
+          epoch="$(date -u -d "${STAMP:0:4}-${STAMP:4:2}-${STAMP:6:2} ${STAMP:9:2}:00:00Z" +%s)"
+          echo "SOURCE_DATE_EPOCH=$epoch" >> "$GITHUB_ENV"
+
+      - name: Build ISO
+        env:
+          MORI_APT_LINE: ${{ needs.archive.outputs.line }}
+          MORI_APT_KEY: ${{ needs.archive.outputs.key }}
+        run: |
+          docker run --rm --privileged \
+            -v "$PWD:/work" \
+            -w /work/iso \
+            -e NAME \
+            -e MORI_APT_LINE \
+            -e MORI_APT_KEY \
+            -e SOURCE_DATE_EPOCH \
+            -e MORI_SERIAL_CONSOLE="${{ vars.MORI_SERIAL_CONSOLE }}" \
+            debian:trixie \
+            bash -euxo pipefail /work/iso/ci-build.sh
+          sudo chown -R "$(id -u):$(id -g)" iso
+
+      - name: Checksums
+        run: |
+          cd iso
+          sha256sum "$NAME.iso" | tee "$NAME.iso.sha256"
+          {
+            echo "## $NAME.iso"
+            echo '```'
+            ls -l "$NAME.iso"
+            cat "$NAME.iso.sha256"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: iso/${{ env.NAME }}.iso
+
+      - name: Upload ISO
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.NAME }}
+          path: |
+            iso/${{ env.NAME }}.iso
+            iso/${{ env.NAME }}.iso.sha256
+            iso/${{ env.NAME }}.packages
+            iso/${{ env.NAME }}.buildinfo
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Publish
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          KEEP: 1
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          # Only a dispatch with the publish box ticked uploads, and only to a
+          # bucket Mori owns. Until then the ISO lives as a workflow artifact,
+          # which expires on its own and prunes nothing.
+          if [[ "$PUBLISH" != true ]]; then
+            echo "Not a publish run; the ISO stays an artifact."
+            exit 0
+          fi
+          if [[ -z "$BUCKET" ]]; then
+            echo "BUCKET is not set; this workflow has nowhere to publish to." >&2
+            exit 1
+          fi
+          if [[ -z "$R2_ACCOUNT_ID" ]]; then
+            echo "R2 is not configured; skipping."
+            exit 0
+          fi
+          s3() { aws s3 --endpoint-url "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com" "$@"; }
+
+          # R2 now and then fails a large multipart upload (InvalidPart, or a
+          # first-byte timeout); the same upload goes through when repeated.
+          for file in "$NAME.iso" "$NAME.iso.sha256" "$NAME.packages"; do
+            for attempt in 1 2 3; do
+              s3 cp "iso/$file" "s3://$BUCKET/iso/nightly/$file" && break
+              if (( attempt == 3 )); then
+                exit 1
+              fi
+              echo "Upload of $file failed; trying again."
+              sleep 30
+            done
+          done
+          echo "$NAME" > LATEST
+          s3 cp LATEST "s3://$BUCKET/iso/nightly/LATEST-${{ matrix.arch }}"
+
+          # Only the newest uploads of this architecture stay.
+          s3 ls "s3://$BUCKET/iso/nightly/" | awk '/-${{ matrix.arch }}\.iso$/ { print $1 " " $2 " " $4 }' | sort -r \
+            | tail -n +$((KEEP + 1)) | while read -r _ _ old; do
+                old="${old%.iso}"
+                for file in "$old.iso" "$old.iso.sha256" "$old.packages"; do
+                  s3 rm "s3://$BUCKET/iso/nightly/$file"
+                done
+              done
+          s3 ls "s3://$BUCKET/iso/nightly/"
+
+  # The front page lists the newest ISO of every architecture.
+  pages:
+    name: Front page
+    needs: [archive, build]
+    if: ${{ !cancelled() && needs.archive.outputs.buildable == 'true' }}
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Publish
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          # web/publish.sh writes the front page of a download site, and the
+          # pages it names are upstream's. Nothing is written without a dispatch
+          # that asked for it and a bucket Mori owns.
+          if [[ "$PUBLISH" != true ]]; then
+            echo "Not a publish run; the pages are not written."
+            exit 0
+          fi
+          if [[ -z "$BUCKET" ]]; then
+            echo "BUCKET is not set; this workflow has nowhere to publish to." >&2
+            exit 1
+          fi
+          if [[ -z "$R2_ACCOUNT_ID" ]]; then
+            echo "R2 is not configured; skipping."
+            exit 0
+          fi
+          web/publish.sh "$BUCKET"

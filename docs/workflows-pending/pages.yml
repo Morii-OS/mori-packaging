@@ -1,0 +1,60 @@
+name: Publish pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - web/**
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Write the pages to the download bucket, which no automatic run does
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# web/ now describes Mori only, and Mori publishes no site: BUCKET stays unset,
+# and web/publish.sh additionally refuses to run without MORI_DOWNLOAD_BASE, so
+# a run here only checks that the pages build. Revisit web/ before any Mori
+# download page goes live.
+env:
+  BUCKET: ""
+
+jobs:
+  publish:
+    name: Index pages
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Publish
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          # Where Mori's own ISOs are readable; publish.sh refuses to guess it.
+          MORI_DOWNLOAD_BASE: ${{ vars.MORI_DOWNLOAD_BASE }}
+          MORI_FINGERPRINT: ${{ vars.MORI_FINGERPRINT }}
+          MORI_KEY_URL: ${{ vars.MORI_KEY_URL }}
+          MORI_APT_LINE: ${{ vars.MORI_APT_LINE }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          if [[ "$PUBLISH" != true ]]; then
+            echo "Not a publish run; the pages are not written."
+            exit 0
+          fi
+          if [[ -z "$BUCKET" ]]; then
+            echo "BUCKET is not set; this workflow has nowhere to publish to." >&2
+            exit 1
+          fi
+          if [[ -z "$R2_ACCOUNT_ID" ]]; then
+            echo "R2 is not configured; skipping."
+            exit 0
+          fi
+          web/publish.sh "$BUCKET"
