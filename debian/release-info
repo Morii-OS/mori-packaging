@@ -44,8 +44,22 @@
 # than compiled into the Settings application or fetched from a web page.
 
 suite: trixie-nightly
-version: 1.2.0
-name: Mori OS 1.2.0 Validation
+version: 1.3.0
+name: Mori OS 1.3.0
 channel: nightly
-notes: https://github.com/Morii-OS/mori-os/releases/tag/morios-1.2.0
-date: 2026-12-28
+notes: https://github.com/Morii-OS/mori-os/releases/tag/morios-1.3.0
+date: 2026-12-29
+
+# Every line below is prose this release chose to publish about itself, and it is the prose
+# Settings shows on the Software Update page. Nothing here is a sentence the application
+# writes: an index that left these out is shown on that page as a release that says nothing.
+intro: Mori 1.3 sets the size of the dock's icons apart from the size of its background, describes a release on the Software Update page before it asks anybody to install it, and shows the Mori Bloom on the About page.
+feature: Settings > Dock has two controls now: Icon size and Background size, each stored on its own and each previewed live as it moves.
+feature: Changing the icons leaves the dock's thickness, its corner radius, its padding and the strip of screen it reserves where they were, and the other way round.
+feature: The Software Update page reads a release's own name, introduction, new features, improvements and bug fixes out of the signed index the packages arrived in.
+feature: A release longer than four lines of description folds behind Show more, so the page stays a decision rather than turning into a changelog.
+feature: Security fixes are listed from the archive's flag on the packages pending on this machine, and the download size is the total the index weighed them at.
+improvement: The dock keeps its place on the screen when an icon grows, because the room it reserves comes from the background rather than from the icons.
+improvement: Settings panes take their surface colours from one named set instead of a value written out on each page.
+improvement: The Settings About page leads with the Mori Bloom artwork the boot splash uses, at its full colour and on its own square.
+fix: The About page no longer titled itself Cutefish on the one screen that answers what this computer is running.

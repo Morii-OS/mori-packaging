@@ -643,6 +643,50 @@ else
   ok "an identity staged for another suite stamps neither its version nor its prose"
 fi
 
+# The file a release really publishes from, not a fixture written above. debian/release-info is
+# the only place the release identity and its prose live, and the prose is what an installed
+# system reads back out of the signature on the Software Update page; check-versions.sh reads
+# that file as text, while this publishes it, so what the shipped mori-update would be handed is
+# checked against what was staged rather than against a copy of the same words typed twice.
+staged_info="$tree/debian/release-info"
+staged_repo="$scratch/repo-staged/dists/$suite/Release"
+expect_ok "the release identity staged in debian/release-info publishes" \
+  bash "$publish" --release-info "$staged_info" "$suite" "$scratch/repo-staged" "$scratch/out-1"
+staged_version="$(sed -n 's/^version:[[:space:]]*//p' "$staged_info" | head -1)"
+if [[ -n "$staged_version" ]] && grep -Fxq -- "Mori-Version: $staged_version" "$staged_repo"; then
+  ok "the published index names the staged release ($staged_version)"
+else
+  bad "the index does not name the release staged in debian/release-info ($staged_version)"
+fi
+for pair in "name:Mori-Release-Name" "channel:Mori-Channel" "notes:Mori-Release-Notes" \
+            "date:Mori-Release-Date" "intro:Mori-Release-Intro"; do
+  key="${pair%%:*}"
+  want="$(sed -n "s/^${key}:[[:space:]]*//p" "$staged_info" | head -1)"
+  [[ -n "$want" ]] || continue
+  if grep -Fxq -- "${pair#*:}: $want" "$staged_repo"; then
+    ok "staged ${key} is in the index"
+  else
+    bad "debian/release-info's ${key} did not reach the index as [${pair#*:}]"
+  fi
+done
+for key in Feature Improvement Fix; do
+  lower="$(tr 'A-Z' 'a-z' <<<"$key")"
+  row=0
+  while IFS= read -r line; do
+    row=$((row + 1))
+    if grep -Fxq -- "Mori-Release-${key}-${row}: $line" "$staged_repo"; then
+      ok "staged ${lower} ${row} is in the index"
+    else
+      bad "debian/release-info's ${lower} ${row} did not reach the index: $(head -c 120 <<<"$line")"
+    fi
+  done < <(sed -n "s/^${lower}:[[:space:]]*//p" "$staged_info" | grep -v '^[[:space:]]*$')
+  # A numbered list a reader walks must stop at the row the file did not write, which is the
+  # same contract the fixture above checks - here it is checked against what is being released.
+  if grep -q "^Mori-Release-${key}-$((row + 1)):" "$staged_repo"; then
+    bad "the index numbered a ${lower} line debian/release-info does not hold"
+  fi
+done
+
 say
 say "publish.sh: $passed passed, $failed failed"
 (( failed == 0 )) || exit 1
