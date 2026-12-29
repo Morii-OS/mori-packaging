@@ -20,6 +20,10 @@ on:
         description: Publish to the archive bucket, which no automatic run does
         type: boolean
         default: false
+      source-ref:
+        description: Branch each project is read from; empty means each one's default branch, which is what every automatic run builds
+        type: string
+        default: ""
 
 permissions:
   contents: read
