@@ -92,17 +92,45 @@ if [[ ! -L /etc/systemd/system/timers.target.wants/mori-update.timer ]]; then
 fi
 echo "  ok  the daily timer is installed and enabled"
 
-# The updater runs, and says what it sees. At this point the only Mori source apt has is
-# the one-line file:/repo entry written above, which is not the deb822 source the
-# updater reads, so the honest answer is "there is no archive here" - and an updater
-# that said "up to date" to a machine it has never checked would be the defect.
+# The updater runs, and says what it sees.
+#
+# "There is no archive here" is the answer this check wants from a system that has no
+# configured Mori source, and an updater that said "up to date" to a machine it had never
+# checked would be the defect. But a container that has installed this archive is not such a
+# machine: mori-archive-keyring ships /etc/apt/sources.list.d/mori-os.sources itself, so that
+# the URI an installed system updates from moves with a package update rather than with an
+# image rebuild (see debian/publish-archive.sh). The earlier version of this check assumed the
+# only source present was the one-line file:/repo entry it wrote itself, and that the updater -
+# which reads deb822 - would therefore find nothing. It was wrong in a way that matters: the
+# file the assumption needed absent is a file the release ships.
+#
+# So the shipped source is moved aside for this one command and put back afterwards. The system
+# is left with the same files it had before, and the answer measured is the updater's, not the
+# gate's guess about it.
+source_file=/etc/apt/sources.list.d/mori-os.sources
+moved_aside=false
+if [[ -f $source_file ]]; then
+  mv "$source_file" "$source_file.install-check-held"
+  moved_aside=true
+fi
 status_out="$(mori-update status 2>&1)" && status_rc=0 || status_rc=$?
+if [[ $moved_aside == true ]]; then
+  mv "$source_file.install-check-held" "$source_file"
+fi
 if [[ $status_rc -ne 2 ]] || ! grep -q 'no-archive' <<<"$status_out"; then
-  echo "mori-update status on a system with no Mori deb822 source exited $status_rc:" >&2
+  echo "mori-update status with no Mori deb822 source anywhere exited $status_rc:" >&2
   printf '%s\n' "$status_out" >&2
   exit 1
 fi
 echo "  ok  with no configured archive the updater says no-archive rather than up-to-date"
+
+# What the same command says with the keyring's own source in place is recorded rather than
+# asserted: it depends on what the published archive holds at the minute the job runs, and the
+# job's business is the archive being prepared here, not the one already serving other systems.
+# It is printed because a release that changed what an installed system sees should say so.
+shipped_out="$(mori-update status 2>&1)" && shipped_rc=0 || shipped_rc=$?
+echo "  --  the updater against the archive the installed keyring names (exit $shipped_rc):"
+printf '%s\n' "$shipped_out" | sed -n '1,6p' | sed 's/^/      /'
 
 # Now the deb822 source, authenticated by the keyring the package installed - the state
 # an installed Mori system is meant to be in. Whether the updater accepts the archive is
