@@ -16,7 +16,7 @@
 # handling, accurate installed, available and pending state, broken or half-configured
 # detection, clear update logs.
 #
-# They were reachable only by knowing their names. Fifteen gates run by hand is how a
+# They were reachable only by knowing their names. A suite of these run by hand is how a
 # gate gets skipped: a person runs the three they remember, sees green, and publishes. So
 # each requirement is bound here to the script that proves it, the run is one command, and
 # the command prints what it did not run and why.
@@ -54,6 +54,7 @@ esac
 # where is one of:
 #   clone         runs from a checkout with bash, python3, gnupg and apt-utils
 #   debs          needs the built .deb files: debian/build.sh mori-update mori-archive-keyring
+#   built         needs a built component package, not just the packaging tree
 #   network       needs egress to the published archive
 #   signing-host  needs GNUPGHOME with the secret half and the recorded revocation certificate
 #   container     needs a Debian 13 to install into (RUNNER, or docker)
@@ -67,6 +68,7 @@ gates=(
   "updater-files|clone|the updater package installs the files it claims, at the modes it claims|debian/mori-update/tools/check-shipped.py"
   "updater|clone|APT signature verification, checksum and metadata validation, downgrade prevention, broken and half-configured detection, installed and pending truth, interruption and recovery, refusal of unauthenticated packages|debian/ci/test-mori-update.sh"
   "dbus|clone|the privileged updater, its polkit and D-Bus boundaries, and the state Mori Settings reads|debian/ci/test-mori-update-dbus.sh"
+  "settings-page|built|the Settings package a system installs is the one whose update page asks the Mori updater|debian/ci/settings-update-page-check.sh"
   "publish|clone|index generation, the signed Release file, the security flags and the release identity inside the signature|debian/ci/test-publish.sh"
   "publish-archive|debs|a tree an installed Mori system accepts, and every broken tree refused before the push|debian/ci/test-publish-archive.sh"
   "iso-archive|debs|an installed image finds the archive, the keyring and the updater|debian/ci/test-iso-archive.sh"
@@ -113,6 +115,13 @@ if $have_runner && [[ -n "${MORI_OLD_DEBS:-}" && -d "${MORI_OLD_DEBS:-}" \
    && -n "${MORI_NEW_DEBS:-}" && -d "${MORI_NEW_DEBS:-}" ]]; then
   have_two_archives=true
 fi
+# The Settings gate reads a built component package, which a clone does not have and a release
+# host does: build.sh puts it in out/debian. Finding it is the difference between the gate that
+# proves the page reached a machine and the twelve that only prove the source still says so.
+have_settings_deb=false
+if [[ -n "$(ls -1v "$tree"/out/debian/cutefish-settings_*_amd64.deb 2>/dev/null | tail -1)" ]]; then
+  have_settings_deb=true
+fi
 have_egress=false
 if curl -fsS --max-time 20 -o /dev/null \
      "https://raw.githubusercontent.com/Morii-OS/mori-os/archive/debian/dists/trixie-nightly/InRelease" \
@@ -124,6 +133,7 @@ runnable() {
   case "$1" in
     clone) return 0 ;;
     debs) $have_debs ;;
+    built) $have_settings_deb ;;
     network) $have_egress ;;
     signing-host) $have_gnupg_home ;;
     container) $have_two_archives ;;
@@ -135,6 +145,7 @@ runnable() {
 reason() {
   case "$1" in
     debs) say "        needs the built packages: bash debian/build.sh mori-update mori-archive-keyring" ;;
+    built) say "        needs out/debian/cutefish-settings_*_amd64.deb: bash debian/build.sh settings, or the packages artifact of a build run" ;;
     network) say "        could not reach the published archive over HTTPS from here" ;;
     signing-host) say "        needs GNUPGHOME holding the archive secret key, and the recorded revocation certificate" ;;
     container) say "        needs MORI_OLD_DEBS and MORI_NEW_DEBS beside a Debian 13 runner (RUNNER or docker)" ;;

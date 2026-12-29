@@ -553,6 +553,29 @@ jobs:
             debian:trixie \
             bash -euo pipefail /work/packaging/debian/ci/index-repository.sh
 
+      # The gate the 1.1 release lacked. Its notes said "No shipped Settings binary in this
+      # image names org.mori.Services" - the page existed in a repository, in review and in
+      # unit tests, and reached no machine, because everything that checked it read a source
+      # tree while what people run is a package. So what is read here is the .deb that was
+      # just indexed into the tree about to be signed and published.
+      - name: Check the Settings package carries the update page
+        run: |
+          set -euo pipefail
+          debs=()
+          while IFS= read -r line; do debs+=("$line"); done < <(
+            find "repo/pool/$SUITE" \( -name 'cutefish-settings_*_amd64.deb' \
+                 -o -name 'cutefish-settings_*_all.deb' \) | sort)
+          if (( ${#debs[@]} == 0 )); then
+            echo "the repository indexes no cutefish-settings package at all" >&2
+            exit 1
+          fi
+          if (( ${#debs[@]} > 1 )); then
+            echo "more than one cutefish-settings package in the pool:" >&2
+            printf '  %s\n' "${debs[@]}" >&2
+            exit 1
+          fi
+          bash packaging/debian/ci/settings-update-page-check.sh "${debs[0]}"
+
       - name: Checksums
         env:
           COMMITS: ${{ needs.changes.outputs.commits }}
