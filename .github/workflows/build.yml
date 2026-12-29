@@ -170,9 +170,14 @@ jobs:
         id: compare
         env:
           EVERYTHING: ${{ inputs.everything }}
+          # Bracket syntax: an input named with a dash is not a valid property
+          # access, and a dotted one reads as a subtraction.
+          SRC_REF: ${{ inputs['source-ref'] }}
         run: |
           echo "packaging $GITHUB_SHA" > commits
           gaps=()
+          resolved=()
+          defaults=()
           while read -r project _; do
             [[ -z "$project" || "$project" == \#* ]] && continue
             grep -qs native "debian/$project/debian/source/format" && continue
@@ -189,9 +194,30 @@ jobs:
               continue
             fi
             url="$(printf '%s' "$msg" | cut -f1)"
+            if [[ -n "$SRC_REF" ]]; then
+              # A release build reads each project off the named branch where that
+              # project has one. Mori changes a few repositories per release and
+              # leaves the rest on their default branch, so an absent branch is that
+              # project's normal state and its HEAD is the right source; what is not
+              # right is silently reading a branch that does not exist as though it
+              # were a commit, which is why the two cases are counted and printed
+              # apart below.
+              commit="$(git ls-remote --heads "$url" "$SRC_REF" | cut -f1)"
+              if [[ -n "$commit" ]]; then
+                echo "$project $commit" >> commits
+                resolved+=("$project")
+                continue
+              fi
+            fi
             echo "$project $(git ls-remote "$url" HEAD | cut -f 1)" >> commits
+            defaults+=("$project")
           done < versions
           cat commits
+          if [[ -n "$SRC_REF" ]]; then
+            echo "## Sources read from \`$SRC_REF\`" >> "$GITHUB_STEP_SUMMARY"
+            printf '%s\n' "- from \`$SRC_REF\`: ${resolved[*]:-none}" >> "$GITHUB_STEP_SUMMARY"
+            printf '%s\n' "- from the default branch: ${#defaults[@]} project(s) - ${defaults[*]:-none}" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
           # With no Mori archive to compare against, nothing is "unchanged" and
           # every project is built from Mori sources.
