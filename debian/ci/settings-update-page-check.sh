@@ -94,6 +94,9 @@ done
 say "-- the sections the page lays out"
 for needle in \
     softwareupdate:release:available softwareupdate:release:name softwareupdate:release:notes \
+    softwareupdate:release:detail softwareupdate:release:intro softwareupdate:release:features \
+    softwareupdate:release:improvements softwareupdate:release:fixes \
+    softwareupdate:release:security softwareupdate:release:silent softwareupdate:release:size \
     softwareupdate:archive:key softwareupdate:archive:updater softwareupdate:autoSwitch \
     softwareupdate:broken softwareupdate:recovery:text softwareupdate:history softwareupdate:list
 do
