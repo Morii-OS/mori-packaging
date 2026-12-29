@@ -149,6 +149,11 @@ name: Mori OS 1.2.0 Validation
 channel: nightly
 notes: https://github.com/Morii-OS/mori-os/releases/tag/morios-1.2.0
 date: 2026-12-28
+intro: The fixture release, described by the index rather than by the application.
+feature: The updater reads a release prose list out of the signed index.
+feature: The update page can say what is in a release.
+improvement: An archive that says nothing is shown as saying nothing.
+fix: The release notes link is checked before it is offered.
 EOF
 cat > "$scratch/security-flags" <<EOF
 # The fixture's newer version is flagged as a security fix, the way a release would
@@ -772,6 +777,16 @@ assert release["channel"] == "nightly", release
 assert release["notes"] == ("https://github.com/Morii-OS/mori-os/releases/tag/"
                             "morios-1.2.0"), release
 assert "notes_rejected" not in release, release
+# The prose the update page shows. Each list arrives as the lines publish.sh numbered, in
+# the order the index carried them, and nothing here invented a line the archive did not
+# publish: an application that could not say what a release holds says so instead.
+assert release["intro"] == ("The fixture release, described by the index rather than "
+                            "by the application."), release
+assert release["features"].splitlines() == [
+    "The updater reads a release prose list out of the signed index.",
+    "The update page can say what is in a release."], release
+assert release["improvements"] == "An archive that says nothing is shown as saying nothing.", release
+assert release["fixes"] == "The release notes link is checked before it is offered.", release
 rows = [p for p in payload["pending"] if p["package"] == "mori-lab"]
 assert rows and rows[0]["security"] is True, rows
 assert rows[0]["security_note"].startswith("CVE-2026-0002"), rows
@@ -780,7 +795,7 @@ assert payload["security"] == 1, payload["security"]
 assert payload["broken"] == [], payload["broken"]
 assert payload["behind"] == [], payload["behind"]
 ' "$last_output"; then
-    ok "version, name, channel, notes, the CVE reason and the summary all arrive"
+    ok "version, name, channel, notes, the release prose, the CVE reason and the summary all arrive"
   else
     bad "the release or security fields did not arrive: $(head -c 300 <<<"$last_output")"
   fi
@@ -900,6 +915,56 @@ assert release["version"] == "1.2.0", release
 fi
 expect_run 0 "status refuses to print it as a link" "${notes_args[@]}" status
 expect_says "status says what was refused and why" "refused: https://example.com/phishing/mori"
+
+say "== step 17b: an index that says nothing about its release is read as saying nothing =="
+# Mori published archives before it stamped a release identity into them, and will publish
+# one again from a tree whose release-info is staged for another suite. A desktop reading
+# such an archive has to be able to tell "this index names no release" from "this release
+# has no notes", because the first is a thing to fix in the archive and the second is a
+# thing to say on the page. The test is the strip-everything case: an index whose signature
+# is valid and whose prose is absent must yield no version, no name and no lists at all -
+# not empty ones, which a page would have to guess the meaning of.
+cp -a "$scratch/repo" "$scratch/repo-silent"
+python3 - "$scratch/repo-silent/dists/$suite/Release" <<'PYTHON'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+open(path, 'w').write('\n'.join(line for line in text.splitlines()
+                                if not line.startswith('Mori-')) + '\n')
+PYTHON
+gpg --batch --yes --clearsign --output "$scratch/InRelease-silent" \
+    "$scratch/repo-silent/dists/$suite/Release"
+mv "$scratch/InRelease-silent" "$scratch/repo-silent/dists/$suite/InRelease"
+if gpg --batch --verify "$scratch/repo-silent/dists/$suite/InRelease" \
+      >"$scratch/verify-silent.log" 2>&1; then
+  ok "the stripped index still verifies, so the updater is reading a signed archive"
+else
+  bad "the stripped index is not a valid signature: $(head -c 200 "$scratch/verify-silent.log")"
+fi
+cat > "$root/etc/apt/sources.list.d/mori-silent.sources" <<EOF
+Types: deb
+URIs: file://$scratch/repo-silent
+Suites: $suite
+Components: main
+Architectures: amd64
+Signed-By: $root/usr/share/keyrings/mori-os-archive-keyring.gpg
+EOF
+silent_args=("${args[@]}" --set "sources=$root/etc/apt/sources.list.d/mori-silent.sources")
+if expect_run 0 "check runs against an index with no release identity" \
+        "${silent_args[@]}" check --json; then
+  if python3 -c '
+import json, sys
+release = json.loads(sys.argv[1])["release"]
+for key in ("version", "name", "channel", "notes", "date", "intro",
+            "features", "improvements", "fixes"):
+    assert key not in release, (key, release)
+assert release.get("suite"), release
+' "$last_output"; then
+    ok "nothing is invented: the archive's own fields arrive and the release's do not"
+  else
+    bad "a release identity was reported for an index that carries none: $(head -c 300 <<<"$last_output")"
+  fi
+fi
 
 say "== step 18: an interrupted apply is recorded, and says how to get out =="
 # The apply paths below would run apt against this machine, so the stage functions are

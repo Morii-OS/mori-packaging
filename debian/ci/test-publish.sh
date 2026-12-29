@@ -552,6 +552,97 @@ expect_ok "both signatures verify, so a republish is still an archive clients ac
 expect_ok "and so does the second one" \
   gpgv --keyring "$shipped_keyring" "$scratch/republish-b/dists/$suite/InRelease"
 
+say "== step 6: what a release says about itself, and what publish refuses to say =="
+# The update page tells a person what is in a release out of these fields, so the numbering a
+# reader walks is a published contract rather than an implementation detail. The refusals are
+# the other half: prose that cannot fit on the page has to stop a publish rather than arrive as
+# a truncated sentence on somebody's screen.
+prose="$scratch/prose-info"
+cat > "$prose" <<EOF
+suite: $suite
+version: 9.9.9
+name: Mori OS 9.9.9 Prose
+channel: validation
+notes: https://github.com/Morii-OS/mori-os/releases/tag/morios-9.9.9
+date: 2026-12-29
+intro: The release that describes itself.
+feature: The dock sets its icon size and its background size apart from each other.
+feature: The About page shows the Mori Bloom.
+
+improvement: The update page says which release it is offering.
+fix: Changing one dock size no longer overwrites the other.
+EOF
+prose_release="$scratch/repo-prose/dists/$suite/Release"
+expect_ok "a release with prose publishes" \
+  bash "$publish" --release-info "$prose" "$suite" "$scratch/repo-prose" "$scratch/out-1"
+while IFS= read -r field; do
+  if grep -Fqx -- "$field" "$prose_release"; then
+    ok "stamped [$field]"
+  else
+    bad "the published index is missing [$field] ($(grep -c '^Mori-Release-' "$prose_release" || true) Mori-Release- lines)"
+  fi
+done <<'FIELDS'
+Mori-Release-Intro: The release that describes itself.
+Mori-Release-Feature-1: The dock sets its icon size and its background size apart from each other.
+Mori-Release-Feature-2: The About page shows the Mori Bloom.
+Mori-Release-Improvement-1: The update page says which release it is offering.
+Mori-Release-Fix-1: Changing one dock size no longer overwrites the other.
+FIELDS
+# The blank line between the two features is dropped rather than numbered: the reader stops at
+# the first number it cannot find, so a hole would hide every line after it.
+if grep -q '^Mori-Release-Feature-3:' "$prose_release"; then
+  bad "a blank release-info line was stamped as a feature, leaving a hole in the numbering"
+else
+  ok "a blank line is not stamped, so the numbers a reader walks stay unbroken"
+fi
+if grep -q '^Mori-Release-Fix-2:' "$prose_release"; then
+  bad "a second fix was stamped where release-info named one"
+else
+  ok "the numbering stops where the release stops"
+fi
+
+# Too many lines, too long a line, too long an intro. Each has to be said out loud, because
+# each would otherwise publish as a release note the page cannot show.
+other_release_info() {  # <file> <extra lines...>
+  { printf 'suite: %s\nversion: 9.9.9\nname: Mori OS 9.9.9 Fixture\n' "$suite"
+    printf 'notes: https://github.com/Morii-OS/mori-os/releases/tag/morios-9.9.9\n'
+    printf 'date: 2026-12-29\n'; shift; printf '%s\n' "$@"; } > "$1"
+}
+too_many="$(for n in $(seq 1 13); do printf 'feature: line %d\n' "$n"; done)"
+other_release_info "$scratch/too-many" "$too_many"
+expect_fail "13 features in one section is refused" "12 at the most" \
+  bash "$publish" --release-info "$scratch/too-many" "$suite" "$scratch/repo-toomany" "$scratch/out-1"
+
+long_line="$(printf 'y%.0s' $(seq 1 201))"
+other_release_info "$scratch/too-long" "fix: $long_line"
+expect_fail "a 201-character release line is refused" "characters" \
+  bash "$publish" --release-info "$scratch/too-long" "$suite" "$scratch/repo-toolong" "$scratch/out-1"
+
+long_intro="$(printf 'x%.0s' $(seq 1 321))"
+other_release_info "$scratch/long-intro" "intro: $long_intro"
+expect_fail "a 321-character intro is refused" "intro" \
+  bash "$publish" --release-info "$scratch/long-intro" "$suite" "$scratch/repo-longintro" "$scratch/out-1"
+for refused in repo-toomany repo-toolong repo-longintro; do
+  if [[ -e "$scratch/$refused/dists/$suite/InRelease" ]]; then
+    bad "$refused: the refused publish left an InRelease to be served"
+  else
+    ok "$refused: nothing was signed, so nothing was published"
+  fi
+done
+
+# A release-info staged for another suite stamps no identity at all, and that includes the
+# prose: a line written for trixie-stable must not be attached to the archive beside it.
+other_release_info "$scratch/other-suite" "feature: A line that belongs to another suite"
+sed -i "s/^suite: $suite\$/suite: trixie-stable/" "$scratch/other-suite"
+expect_ok "a release-info for another suite still publishes" \
+  bash "$publish" --release-info "$scratch/other-suite" "$suite" "$scratch/repo-elsewhere" "$scratch/out-1"
+stamped="$(grep -c '^Mori-' "$scratch/repo-elsewhere/dists/$suite/Release" || true)"
+if [[ "$stamped" != 0 ]]; then
+  bad "another suite's release identity reached $suite: $(grep '^Mori-' "$scratch/repo-elsewhere/dists/$suite/Release" | tr '\n' ' ')"
+else
+  ok "an identity staged for another suite stamps neither its version nor its prose"
+fi
+
 say
 say "publish.sh: $passed passed, $failed failed"
 (( failed == 0 )) || exit 1

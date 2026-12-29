@@ -676,6 +676,25 @@ def behind_set(metadata, installed):
     return out
 
 
+def release_list(info, field):
+    """One numbered group of Mori-Release-<field>-N values, in the order published.
+
+    debian/publish.sh numbers the prose rather than repeating a field name because the
+    reader above keeps only the first value of a repeated name. The list stops at the
+    first number that is absent, so an index that skips a line cannot make the page show
+    the fourth item as the third.
+    """
+    out = []
+    index = 1
+    while True:
+        value = info.get('Mori-Release-%s-%d' % (field, index), '')
+        if not value:
+            break
+        out.append(value)
+        index += 1
+    return out
+
+
 def release_summary(metadata):
     """What the signed index says this release is, or {} when it says nothing.
 
@@ -690,6 +709,7 @@ def release_summary(metadata):
                        ('Mori-Channel', 'channel'),
                        ('Mori-Release-Notes', 'notes'),
                        ('Mori-Release-Date', 'date'),
+                       ('Mori-Release-Intro', 'intro'),
                        ('Origin', 'origin'),
                        ('Label', 'label'),
                        ('Suite', 'suite'),
@@ -698,6 +718,15 @@ def release_summary(metadata):
         value = info.get(field, '')
         if value:
             out[key] = value
+    # The three prose lists cross D-Bus as one string each, newline separated, because the
+    # Release property is a{ss} and widening it would break a client built against Mori 1.1
+    # for no reason: the page splits the line it reads.
+    for field, key in (('Feature', 'features'),
+                       ('Improvement', 'improvements'),
+                       ('Fix', 'fixes')):
+        items = release_list(info, field)
+        if items:
+            out[key] = '\n'.join(items)
     notes = out.get('notes', '')
     # The notes field is a published URL. Nothing here follows it: a value that
     # is not an https URI to Mori's own release pages is dropped rather than

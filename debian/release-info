@@ -16,6 +16,29 @@
 #             a desktop is ever offered it as a link to click.
 #   date:     the date this release identity was made, YYYY-MM-DD.
 #
+# The rest is what the update page says about the release, and it is prose rather than a
+# number, so the same rules apply to it as to the version: it is read out of this file by
+# debian/publish.sh, written into the index, and reaches a desktop inside the signature. A
+# release note that was typed into the Settings application instead would be a claim about a
+# system the application has not looked at.
+#
+#   intro:        one sentence shown under the release title. 320 characters at the most.
+#   feature:      repeatable, one line per thing this release adds.
+#   improvement:  repeatable, one line per thing this release makes better.
+#   fix:          repeatable, one line per thing this release repairs.
+#
+# Each repeatable key takes at most 12 lines of at most 200 characters, and publish.sh
+# refuses the release rather than publishing something longer; twelve lines is already more
+# than anybody reads before pressing Install, and a release that cannot say itself in twelve
+# lines is a release whose full notes belong on the page the notes link opens. Nothing here
+# is required: an index that says nothing shows nothing, and the page says it has nothing to
+# say rather than filling the space with lines written by whoever built the application.
+#
+# Security fixes are deliberately absent from this file. The updater already knows which
+# pending packages the signed index flagged as closing a finding, and that count is a fact
+# about the machine being updated, not a sentence about the release; the page shows the
+# former and does not take the latter on trust.
+#
 # This is the only place these strings live, so what an installed system reports as
 # its available release is read out of an index signed by Mori's archive key rather
 # than compiled into the Settings application or fetched from a web page.

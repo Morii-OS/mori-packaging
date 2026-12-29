@@ -132,6 +132,42 @@ else
   bad "debian/release-info channel=$info_channel is not nightly, stable or validation"
 fi
 
+say "== the release prose is something a page can show =="
+# What the update page reads about a release is the prose staged here and stamped into the
+# signed index by publish.sh. Checking its shape now is cheaper than a publish that refuses
+# to run at the point the release was meant to go out, which is why these limits are the
+# same ones publish.sh enforces - stated twice on purpose, since a build host can run this
+# without ever running publish.sh.
+intro="$(sed -n 's/^intro:[[:space:]]*//p' debian/release-info | head -1)"
+if (( ${#intro} > 320 )); then
+  bad "debian/release-info has an intro of ${#intro} characters; the limit is 320"
+elif [[ -n $intro ]]; then
+  ok "the intro is a sentence the page can put under the title (${#intro} characters)"
+else
+  ok "no intro staged; the page shows the release without one"
+fi
+for key in feature improvement fix; do
+  lines="$(sed -n "s/^${key}:[[:space:]]*//p" debian/release-info)"
+  count=0
+  longest=0
+  while IFS= read -r line; do
+    [[ -n $line ]] || continue
+    count=$((count + 1))
+    (( ${#line} > longest )) && longest=${#line}
+    if [[ $line == " "* || $line =~ [[:cntrl:]] ]]; then
+      bad "debian/release-info has a '$key' line with leading whitespace or a control character"
+      break
+    fi
+  done <<< "$lines"
+  if (( count > 12 )); then
+    bad "debian/release-info lists $count '$key' lines; a release names 12 at the most"
+  elif (( longest > 200 )); then
+    bad "debian/release-info has a '$key' line of $longest characters; the limit is 200"
+  else
+    ok "$key: $count line(s), the longest $longest characters"
+  fi
+done
+
 say "== the security flags are well-formed and non-contradictory =="
 # A flag naming a version that is not being published is refused by publish.sh, which
 # cannot be reproduced here without building - the stamped versions only exist after a

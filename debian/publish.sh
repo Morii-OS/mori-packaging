@@ -187,16 +187,52 @@ stamp_security() {
   mv "$index.flagged" "$index"
 }
 
+# stamp_prose <release-info key> <field name>: the Mori-Release-<Field>-N lines for one
+# repeatable release-info key, numbered from 1 and written to stdout. A release-info line
+# that is empty after its key is dropped rather than numbered, so a stray blank line cannot
+# make the tenth fix read as the third.
+stamp_prose() {
+  local key="$1" field="$2" item
+  local -a items=()
+  while IFS= read -r item; do
+    [[ -n "$item" ]] && items+=("$item")
+  done < <(sed -n "s/^${key}:[[:space:]]*//p" "$RELEASE_INFO")
+  # Twelve lines is already more than anybody reads before pressing Install, and a
+  # release that cannot say itself in twelve lines belongs in the notes page.
+  if (( ${#items[@]} > 12 )); then
+    echo "Error: $RELEASE_INFO lists ${#items[@]} '$key' lines; a release names 12 at the most." >&2
+    echo "       The rest belong in https://github.com/Morii-OS/mori-os/releases/." >&2
+    exit 1
+  fi
+  local n=0
+  for item in "${items[@]}"; do
+    # One sentence per line: the update page sets these under a heading, and a paragraph
+    # of them is the wall of text that page is meant to avoid.
+    if (( ${#item} > 200 )); then
+      echo "Error: $RELEASE_INFO has a '$key' line of ${#item} characters." >&2
+      echo "       It reads: ${item:0:80}..." >&2
+      exit 1
+    fi
+    n=$((n + 1))
+    printf 'Mori-Release-%s-%d: %s\n' "$field" "$n" "$item"
+  done
+}
+
 # stamp_release <release-file>: Mori's release identity, written into the index before
 # it is signed. apt-ftparchive emits only the fields it knows about (Origin, Label,
 # Suite, Codename, Version, Description, Architectures, Components, Date, NotAutomatic,
 # ButAutomaticUpgrades, Acquire-By-Hash), so the Mori- lines are appended here and end
 # up inside the signature exactly like the rest. apt ignores Release fields it does not
 # use; mori-update and the Settings page are the readers that do.
+#
+# stamp_prose writes the parts of a release a person reads: what it adds, what it makes
+# better, what it repairs. Each is numbered rather than repeated, because the index reader
+# in mori-update keeps only the first value of a repeated field name, and a release note
+# that lost every line but the first would be worse than one that was never published.
 stamp_release() {
   local release="$1"
   [[ -f "$RELEASE_INFO" ]] || return 0
-  local suite version name channel notes date
+  local suite version name channel notes date intro
   suite="$(sed -n 's/^suite:[[:space:]]*//p' "$RELEASE_INFO" | head -1)"
   if [[ "$suite" != "$SUITE" ]]; then
     echo "==> $RELEASE_INFO is staged for suite '${suite:-unset}', not $SUITE; no release identity stamped"
@@ -207,6 +243,12 @@ stamp_release() {
   channel="$(sed -n 's/^channel:[[:space:]]*//p' "$RELEASE_INFO" | head -1)"
   notes="$(sed -n 's/^notes:[[:space:]]*//p' "$RELEASE_INFO" | head -1)"
   date="$(sed -n 's/^date:[[:space:]]*//p' "$RELEASE_INFO" | head -1)"
+  intro="$(sed -n 's/^intro:[[:space:]]*//p' "$RELEASE_INFO" | head -1)"
+  if (( ${#intro} > 320 )); then
+    echo "Error: $RELEASE_INFO has an intro of ${#intro} characters." >&2
+    echo "       The update page shows it as the sentence under the release title; 320 is the limit." >&2
+    exit 1
+  fi
   if [[ -z "$version" ]]; then
     echo "Error: $RELEASE_INFO is for $SUITE but names no version." >&2
     exit 1
@@ -228,6 +270,10 @@ stamp_release() {
     [[ -n "$channel" ]] && printf 'Mori-Channel: %s\n' "$channel"
     [[ -n "$notes" ]] && printf 'Mori-Release-Notes: %s\n' "$notes"
     [[ -n "$date" ]] && printf 'Mori-Release-Date: %s\n' "$date"
+    [[ -n "$intro" ]] && printf 'Mori-Release-Intro: %s\n' "$intro"
+    stamp_prose feature Feature
+    stamp_prose improvement Improvement
+    stamp_prose fix Fix
   } > "$tmp"
   mv "$tmp" "$release"
   echo "==> $SUITE release identity: $version${name:+ ($name)}${channel:+ via $channel}"

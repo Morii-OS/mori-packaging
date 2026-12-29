@@ -1,3 +1,38 @@
+mori-update (8) UNRELEASED; urgency=medium
+
+  * The signed index can now describe a release, and the updater passes the
+    description through. debian/release-info gained an intro line and repeatable
+    feature, improvement and fix lines; debian/publish.sh stamps them as
+    Mori-Release-Intro and numbered Mori-Release-Feature-N,
+    Mori-Release-Improvement-N and Mori-Release-Fix-N fields inside the same
+    signature that already carries the package list, and release_summary()
+    reports them to a reader as intro, features, improvements and fixes.
+
+    Numbering rather than repeating a field name is deliberate: the index reader
+    keeps only the first value of a repeated name, so a five-line release note
+    would have reached a desktop as one line. Lists stop at the first missing
+    number, so an index cannot make the fifth item read as the third.
+
+    publish.sh refuses a section longer than twelve lines, a line longer than 200
+    characters and an intro longer than 320, because the Settings page shows these
+    as sentences under headings and a release that cannot say itself that briefly
+    belongs on the notes page its link opens. debian/ci/check-versions.sh states
+    the same limits before a build host ever runs publish.sh.
+
+    Security fixes are not part of this prose. The updater already knows which
+    pending packages the index flagged as closing a finding, and that count is a
+    fact about the machine being updated rather than a sentence about the release.
+
+  * debian/ci/test-publish.sh step 6 covers the stamping and all three refusals,
+    including that a release-info staged for another suite stamps neither its
+    version nor its prose. debian/ci/test-mori-update.sh step 16 asserts the
+    lists arrive in the order published, and step 17b that an index carrying no
+    release identity yields no version, no name and no lists at all - so a page
+    can tell "this archive names no release" apart from "this release has no
+    notes" instead of showing blank lines for either.
+
+ -- Mori OS <mori-os@noreply.local>  Tue, 29 Dec 2026 09:05:00 +0000
+
 mori-update (7) UNRELEASED; urgency=medium
 
   * The signed index now carries a Mori release identity, and status, check and
