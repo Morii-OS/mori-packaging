@@ -1,3 +1,65 @@
+cutefish-desktop (1.3.0) UNRELEASED; urgency=medium
+
+  [ Mori OS ]
+  * Mori OS 1.3.0. The release version moves to 1.3.0 in this changelog alone:
+    debian/rules takes the number from its upstream part, so /usr/lib/os-release -
+    what Mori Settings prints as the installed version and what the updater compares
+    against - and debian/release-info, what the signed index says is available, are
+    kept in step by debian/ci/check-versions.sh rather than by a second hand typing
+    the same number.
+  * The dock's two sizes are separate settings now. The shell stores Dock/IconSize and
+    Dock/BackgroundSize apart, draws the container at the thickness, corner radius and
+    end room the background size gave it whatever the icons are, and reserves the
+    desktop's strip from the background rather than from the icons; a system that has
+    only ever stored an icon size keeps the thickness 1.2 drew, because the missing key
+    is migrated rather than defaulted. cutefish-settings exposes the pair as two rows on
+    the Dock page, and Mori 1.2's stored icon size carries over unchanged.
+  * The Software Update page describes the release it is offering. It reads a name, an
+    introduction and the numbered features, improvements and fixes out of the Release
+    file Mori's own key signed - the same signature the packages are authenticated by -
+    folds any list longer than four lines behind a control, and says out loud when an
+    index describes nothing. Security fixes come from the archive's flag on the packages
+    pending on this machine. debian/release-info holds the prose and debian/publish.sh
+    stamps it into the index, which is why this release needs mori-update 8 to read it:
+    an index published by 1.2.0 carries no such fields, and an updater that cannot see a
+    field shows no line for it rather than an empty one.
+  * Mori's own mark on the pages that describe the system. The Settings About page draws
+    the Mori Bloom artwork the boot splash uses - the master file from mori-boot-theme,
+    copied unchanged - where the eye logo of the desktop Mori derives from used to sit, and
+    names the product Mori OS instead of the project it forked. The upstream package names,
+    D-Bus services and configuration keys are untouched, so an installed system still finds
+    cutefish-settings, org.mori.Services.SoftwareUpdate and mori-update where they were.
+
+ -- Mori OS <devel@morii-os.invalid>  Tue, 29 Dec 2026 09:20:00 +0000
+
+cutefish-desktop (1.2.0) UNRELEASED; urgency=medium
+
+  [ Mori OS ]
+  * Mori OS 1.2.0. mori-desktop and mori-release move to 1.2.0 so the version a
+    running system reports out of /usr/lib/os-release - which is what Mori Settings
+    shows as "installed version" and what the updater compares against - is the
+    release the archive names, not the one the image was built from. debian/rules
+    takes the number from the changelog's upstream part, so this entry is the only
+    place the release version is written.
+  * Stop shipping an apt source that is not Mori's. cutefish-reef.sources and
+    cutefish-reef.asc pointed every system that installed this metapackage at
+    download.cutefish.org - an archive Mori neither builds, signs nor revokes - and
+    named amd64 and arm64. Both files are gone and the .install lines with them;
+    debian/cutefish-desktop.maintscript removes the conffile from systems that
+    already have it, because dpkg otherwise keeps a conffile no package claims.
+    Mori's own archive arrives from mori-archive-keyring, which ships the source
+    and the keyring as a conffile Mori can rotate.
+  * The transitional packages own nothing. cutefish-desktop.install carried the
+    same two lines as mori-desktop.install and cutefish-release.preinst asked for
+    the /usr/lib/os-release diversion mori-release.preinst had just taken, so dpkg
+    refused a transaction that installed both names: a file cannot belong to two
+    packages and dpkg-divert allows one owner per path. Both files are deleted, which
+    is the shape the published 1.1 binaries already have - documentation only, and a
+    postrm with no preinst - and debian/ci/rename-static-check.sh now fails a rename
+    whose transitional owns files or acts on the filesystem.
+
+ -- Mori OS <devel@morii-os.invalid>  Mon, 28 Dec 2026 17:25:00 +0000
+
 cutefish-desktop (1.1) UNRELEASED; urgency=medium
 
   [ Reion Wong ]

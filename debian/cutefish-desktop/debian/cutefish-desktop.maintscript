@@ -1,0 +1,17 @@
+# cutefish-desktop stopped shipping an apt source that is not Mori's.
+#
+# The file below was a conffile pointing at download.cutefish.org - an archive Mori
+# neither builds, signs nor revokes - and every system that installed this metapackage
+# was left pulling from it. Deleting the file from the package is not enough for an
+# already-installed system: dpkg keeps a conffile whose package no longer lists it, so
+# the upgrade would remove the package's claim on the archive and leave the machine
+# reading it. This line is what actually takes it away, and it is why the version bound
+# is 1.2.0~ rather than an epoch-less 1.2.0.
+#
+# A conffile the administrator edited is not deleted: dpkg-maintscript-helper reports it
+# and leaves it, because a person's deliberate change to their own sources.list is not
+# Mori's to overwrite. That case is why iso/check-image-apt.sh - which refuses any apt
+# source in a delivered image that is neither Debian's nor Mori's - is the other half of
+# this, and why the repository README states that nothing in Mori points at upstream's
+# archive any more - a claim debian/ci/identity-scan.sh checks on every push.
+rm_conffile /etc/apt/sources.list.d/cutefish-reef.sources 1.2.0~

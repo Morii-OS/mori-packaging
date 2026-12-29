@@ -318,7 +318,7 @@ verify_home="$scratch/verify-home"; mkdir -m 700 -p "$verify_home"
 verify_log="$scratch/verify.log"
 gpg --homedir "$verify_home" --no-default-keyring --keyring "$shipped_keyring" \
   --batch --verify "$dists/InRelease" >"$verify_log" 2>&1 || true
-signer_key="$(grep -oE 'using [A-Za-z]+ key [0-9A-F]+' "$verify_log" | sed -n '1p' | awk '{print $NF}')"
+signer_key="$(grep -oE 'using [A-Za-z]+ key [0-9A-F]+' "$verify_log" | sed -n '1p' | awk '{print $NF}' || true)"
 [[ -n $signer_key ]] && ok "the archive is signed by key $signer_key" \
   || bad "the signing key cannot be read out of the verification output"
 grep -q 'Good signature' "$verify_log" \
@@ -540,7 +540,7 @@ if [[ "$date_lines" == 2 ]] && grep -q '^< Date: ' <<<"$release_diff"; then
 else
   bad "Release differs by $date_lines lines that are not just its date"
 fi
-published_date="$(grep -m1 '^Date:' "$scratch/republish-a/dists/$suite/Release")"
+published_date="$(grep -m1 '^Date:' "$scratch/republish-a/dists/$suite/Release" || true)"
 epoch_date="Date: $(date -u -d "@$republish_epoch" '+%a, %d %b %Y %H:%M:%S +0000')"
 if [[ "$published_date" == "$epoch_date" ]]; then
   bad "apt-ftparchive took its Date from SOURCE_DATE_EPOCH, so this control no longer measures what it says it does"
@@ -551,6 +551,141 @@ expect_ok "both signatures verify, so a republish is still an archive clients ac
   gpgv --keyring "$shipped_keyring" "$scratch/republish-a/dists/$suite/InRelease"
 expect_ok "and so does the second one" \
   gpgv --keyring "$shipped_keyring" "$scratch/republish-b/dists/$suite/InRelease"
+
+say "== step 6: what a release says about itself, and what publish refuses to say =="
+# The update page tells a person what is in a release out of these fields, so the numbering a
+# reader walks is a published contract rather than an implementation detail. The refusals are
+# the other half: prose that cannot fit on the page has to stop a publish rather than arrive as
+# a truncated sentence on somebody's screen.
+prose="$scratch/prose-info"
+cat > "$prose" <<EOF
+suite: $suite
+version: 9.9.9
+name: Mori OS 9.9.9 Prose
+channel: validation
+notes: https://github.com/Morii-OS/mori-os/releases/tag/morios-9.9.9
+date: 2026-12-29
+intro: The release that describes itself.
+feature: The dock sets its icon size and its background size apart from each other.
+feature: The About page shows the Mori Bloom.
+
+improvement: The update page says which release it is offering.
+fix: Changing one dock size no longer overwrites the other.
+EOF
+prose_release="$scratch/repo-prose/dists/$suite/Release"
+expect_ok "a release with prose publishes" \
+  bash "$publish" --release-info "$prose" "$suite" "$scratch/repo-prose" "$scratch/out-1"
+while IFS= read -r field; do
+  if grep -Fqx -- "$field" "$prose_release"; then
+    ok "stamped [$field]"
+  else
+    bad "the published index is missing [$field] ($(grep -c '^Mori-Release-' "$prose_release" || true) Mori-Release- lines)"
+  fi
+done <<'FIELDS'
+Mori-Release-Intro: The release that describes itself.
+Mori-Release-Feature-1: The dock sets its icon size and its background size apart from each other.
+Mori-Release-Feature-2: The About page shows the Mori Bloom.
+Mori-Release-Improvement-1: The update page says which release it is offering.
+Mori-Release-Fix-1: Changing one dock size no longer overwrites the other.
+FIELDS
+# The blank line between the two features is dropped rather than numbered: the reader stops at
+# the first number it cannot find, so a hole would hide every line after it.
+if grep -q '^Mori-Release-Feature-3:' "$prose_release"; then
+  bad "a blank release-info line was stamped as a feature, leaving a hole in the numbering"
+else
+  ok "a blank line is not stamped, so the numbers a reader walks stay unbroken"
+fi
+if grep -q '^Mori-Release-Fix-2:' "$prose_release"; then
+  bad "a second fix was stamped where release-info named one"
+else
+  ok "the numbering stops where the release stops"
+fi
+
+# Too many lines, too long a line, too long an intro. Each has to be said out loud, because
+# each would otherwise publish as a release note the page cannot show.
+other_release_info() {  # <file> <extra lines...>
+  { printf 'suite: %s\nversion: 9.9.9\nname: Mori OS 9.9.9 Fixture\n' "$suite"
+    printf 'notes: https://github.com/Morii-OS/mori-os/releases/tag/morios-9.9.9\n'
+    printf 'date: 2026-12-29\n'; shift; printf '%s\n' "$@"; } > "$1"
+}
+too_many="$(for n in $(seq 1 13); do printf 'feature: line %d\n' "$n"; done)"
+other_release_info "$scratch/too-many" "$too_many"
+expect_fail "13 features in one section is refused" "12 at the most" \
+  bash "$publish" --release-info "$scratch/too-many" "$suite" "$scratch/repo-toomany" "$scratch/out-1"
+
+long_line="$(printf 'y%.0s' $(seq 1 201))"
+other_release_info "$scratch/too-long" "fix: $long_line"
+expect_fail "a 201-character release line is refused" "characters" \
+  bash "$publish" --release-info "$scratch/too-long" "$suite" "$scratch/repo-toolong" "$scratch/out-1"
+
+long_intro="$(printf 'x%.0s' $(seq 1 321))"
+other_release_info "$scratch/long-intro" "intro: $long_intro"
+expect_fail "a 321-character intro is refused" "intro" \
+  bash "$publish" --release-info "$scratch/long-intro" "$suite" "$scratch/repo-longintro" "$scratch/out-1"
+for refused in repo-toomany repo-toolong repo-longintro; do
+  if [[ -e "$scratch/$refused/dists/$suite/InRelease" ]]; then
+    bad "$refused: the refused publish left an InRelease to be served"
+  else
+    ok "$refused: nothing was signed, so nothing was published"
+  fi
+done
+
+# A release-info staged for another suite stamps no identity at all, and that includes the
+# prose: a line written for trixie-stable must not be attached to the archive beside it.
+other_release_info "$scratch/other-suite" "feature: A line that belongs to another suite"
+sed -i "s/^suite: $suite\$/suite: trixie-stable/" "$scratch/other-suite"
+expect_ok "a release-info for another suite still publishes" \
+  bash "$publish" --release-info "$scratch/other-suite" "$suite" "$scratch/repo-elsewhere" "$scratch/out-1"
+stamped="$(grep -c '^Mori-' "$scratch/repo-elsewhere/dists/$suite/Release" || true)"
+if [[ "$stamped" != 0 ]]; then
+  bad "another suite's release identity reached $suite: $(grep '^Mori-' "$scratch/repo-elsewhere/dists/$suite/Release" | tr '\n' ' ')"
+else
+  ok "an identity staged for another suite stamps neither its version nor its prose"
+fi
+
+# The file a release really publishes from, not a fixture written above. debian/release-info is
+# the only place the release identity and its prose live, and the prose is what an installed
+# system reads back out of the signature on the Software Update page; check-versions.sh reads
+# that file as text, while this publishes it, so what the shipped mori-update would be handed is
+# checked against what was staged rather than against a copy of the same words typed twice.
+staged_info="$tree/debian/release-info"
+staged_repo="$scratch/repo-staged/dists/$suite/Release"
+expect_ok "the release identity staged in debian/release-info publishes" \
+  bash "$publish" --release-info "$staged_info" "$suite" "$scratch/repo-staged" "$scratch/out-1"
+staged_version="$(sed -n 's/^version:[[:space:]]*//p' "$staged_info" | head -1)"
+if [[ -n "$staged_version" ]] && grep -Fxq -- "Mori-Version: $staged_version" "$staged_repo"; then
+  ok "the published index names the staged release ($staged_version)"
+else
+  bad "the index does not name the release staged in debian/release-info ($staged_version)"
+fi
+for pair in "name:Mori-Release-Name" "channel:Mori-Channel" "notes:Mori-Release-Notes" \
+            "date:Mori-Release-Date" "intro:Mori-Release-Intro"; do
+  key="${pair%%:*}"
+  want="$(sed -n "s/^${key}:[[:space:]]*//p" "$staged_info" | head -1)"
+  [[ -n "$want" ]] || continue
+  if grep -Fxq -- "${pair#*:}: $want" "$staged_repo"; then
+    ok "staged ${key} is in the index"
+  else
+    bad "debian/release-info's ${key} did not reach the index as [${pair#*:}]"
+  fi
+done
+for key in Feature Improvement Fix; do
+  lower="$(tr 'A-Z' 'a-z' <<<"$key")"
+  row=0
+  while IFS= read -r line; do
+    row=$((row + 1))
+    if grep -Fxq -- "Mori-Release-${key}-${row}: $line" "$staged_repo"; then
+      ok "staged ${lower} ${row} is in the index"
+    else
+      bad "debian/release-info's ${lower} ${row} did not reach the index: $(head -c 120 <<<"$line")"
+    fi
+  done < <(sed -n "s/^${lower}:[[:space:]]*//p" "$staged_info" | grep -v '^[[:space:]]*$')
+  # A numbered list a reader walks must stop at the row the file did not write, which is the
+  # same contract the fixture above checks - here it is checked against what is being released.
+  if grep -q "^Mori-Release-${key}-$((row + 1)):" "$staged_repo"; then
+    bad "the index numbered a ${lower} line debian/release-info does not hold"
+  fi
+done
 
 say
 say "publish.sh: $passed passed, $failed failed"

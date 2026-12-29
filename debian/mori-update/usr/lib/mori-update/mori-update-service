@@ -154,6 +154,16 @@ class Updater:
         self.automatic = False
         self.history = []
         self.recovery = ''
+        # What the signed index says the release *is*, and the two things a person
+        # needs before pressing Install: which of these close a finding, and whether
+        # the package database is in a state an update would have to install over.
+        # Empty here means the archive has not been read, not that it said nothing.
+        self.release = {}
+        self.security_count = 0
+        self.behind = []
+        self.broken = []
+        self.broken_unknown = ''
+        self.pending_details = []
 
         self.status_file = '/var/lib/mori-update/status.json'
         self.history_file = '/var/lib/mori-update/history.jsonl'
@@ -205,6 +215,23 @@ class Updater:
         self.pending = [(str(row.get('package', '')), str(row.get('from', '')),
                          str(row.get('to', '')), UInt32(int(row.get('size', 0) or 0)))
                         for row in (payload.get('pending') or []) if isinstance(row, dict)]
+        # The same rows with what a page needs to draw them honestly: one line about
+        # the package and whether Mori labelled it a security fix. Pending keeps its
+        # original four fields so a client built against 1.1 still reads it.
+        self.pending_details = [
+            (str(row.get('package', '')), str(row.get('from', '')),
+             str(row.get('to', '')), str(row.get('summary', '')),
+             bool(row.get('security')), str(row.get('security_note', '')))
+            for row in (payload.get('pending') or []) if isinstance(row, dict)]
+        release = payload.get('release')
+        self.release = ({str(key): str(value) for key, value in release.items()}
+                        if isinstance(release, dict) else {})
+        self.security_count = int(payload.get('security', 0) or 0)
+        self.behind = [(str(row.get('package', '')), str(row.get('installed', '')),
+                        str(row.get('archive', '')))
+                       for row in (payload.get('behind') or []) if isinstance(row, dict)]
+        self.broken = [str(name) for name in (payload.get('broken') or [])]
+        self.broken_unknown = str(payload.get('broken_unknown', '') or '')
         self.bytes = int(payload.get('bytes', 0) or 0)
         self.last_check = str(payload.get('time', ''))
         self.archive = str(payload.get('archive', ''))
@@ -468,7 +495,8 @@ class SoftwareUpdateInterface(InterfaceTemplate):
                      'LastCheck', 'Archive', 'Suite', 'Architecture', 'Fingerprint',
                      'Signer', 'KeyExpires', 'Bytes', 'Product', 'Version',
                      'UpdaterVersion', 'IndexSha256', 'RestartNeeded', 'Automatic',
-                     'History', 'Recovery'):
+                     'History', 'Recovery', 'Release', 'PendingDetails',
+                     'SecurityCount', 'Behind', 'Broken', 'BrokenUnknown'):
             self.watch_property(name, self.implementation.changed)
 
     @property
@@ -558,6 +586,41 @@ class SoftwareUpdateInterface(InterfaceTemplate):
     @property
     def Recovery(self) -> Str:
         return self.implementation.recovery
+
+    # What the signed index named this release. A dictionary rather than one property
+    # per field, because the fields belong to Mori's publishing format and change when
+    # the format does; a client asks for the names it knows and ignores the rest. An
+    # empty dict means the archive was published before release identity existed, or
+    # was never read - which the page has to say out loud rather than show as a blank.
+    @property
+    def Release(self) -> Dict[Str, Str]:
+        return self.implementation.release
+
+    # Pending plus what a person reads next to each name.
+    @property
+    def PendingDetails(self) -> List[Tuple[Str, Str, Str, Str, Bool, Str]]:
+        return self.implementation.pending_details
+
+    @property
+    def SecurityCount(self) -> Int:
+        return self.implementation.security_count
+
+    # Installed ahead of the archive: Mori does not downgrade, so these are not updates
+    # and a page that showed only a pending count would leave the owner of such a
+    # system wondering whether the archive is empty, unreachable, or behind them.
+    @property
+    def Behind(self) -> List[Tuple[Str, Str, Str]]:
+        return self.implementation.behind
+
+    @property
+    def Broken(self) -> List[Str]:
+        return self.implementation.broken
+
+    # The reason dpkg would not answer, when it would not. An updater that could not
+    # check is not an updater that found nothing.
+    @property
+    def BrokenUnknown(self) -> Str:
+        return self.implementation.broken_unknown
 
     # Reading is open to any caller, which is what the bus policy says; Refresh
     # re-reads files, so it changes nothing and asks polkit about nobody.

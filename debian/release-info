@@ -1,0 +1,65 @@
+# Mori OS release identity, stamped by debian/publish.sh into the signed APT index
+# (dists/<suite>/Release, inside the InRelease signature) before it is signed.
+#
+#   suite:    the suite these values describe. A publish of any other suite leaves
+#             the index without Mori fields, which is correct: an identity that does
+#             not match the archive being read is worse than no identity.
+#   version:  what the updater and the desktop call this release. It is a Mori OS
+#             version, not a Debian one, and it is deliberately separate from every
+#             package version: the archive holds many versions, the release has one.
+#   name:     the human name shown next to the number.
+#   channel:   what kind of archive this is, so an installation can tell a nightly
+#             from a stable release without inferring it from the suite name.
+#   notes:    https://github.com/Morii-OS/mori-os/releases/tag/<tag>, published with
+#             the release. publish.sh refuses anything that is not a Mori release page
+#             under that path, and mori-update drops a value that does not match before
+#             a desktop is ever offered it as a link to click.
+#   date:     the date this release identity was made, YYYY-MM-DD.
+#
+# The rest is what the update page says about the release, and it is prose rather than a
+# number, so the same rules apply to it as to the version: it is read out of this file by
+# debian/publish.sh, written into the index, and reaches a desktop inside the signature. A
+# release note that was typed into the Settings application instead would be a claim about a
+# system the application has not looked at.
+#
+#   intro:        one sentence shown under the release title. 320 characters at the most.
+#   feature:      repeatable, one line per thing this release adds.
+#   improvement:  repeatable, one line per thing this release makes better.
+#   fix:          repeatable, one line per thing this release repairs.
+#
+# Each repeatable key takes at most 12 lines of at most 200 characters, and publish.sh
+# refuses the release rather than publishing something longer; twelve lines is already more
+# than anybody reads before pressing Install, and a release that cannot say itself in twelve
+# lines is a release whose full notes belong on the page the notes link opens. Nothing here
+# is required: an index that says nothing shows nothing, and the page says it has nothing to
+# say rather than filling the space with lines written by whoever built the application.
+#
+# Security fixes are deliberately absent from this file. The updater already knows which
+# pending packages the signed index flagged as closing a finding, and that count is a fact
+# about the machine being updated, not a sentence about the release; the page shows the
+# former and does not take the latter on trust.
+#
+# This is the only place these strings live, so what an installed system reports as
+# its available release is read out of an index signed by Mori's archive key rather
+# than compiled into the Settings application or fetched from a web page.
+
+suite: trixie-nightly
+version: 1.3.0
+name: Mori OS 1.3.0
+channel: nightly
+notes: https://github.com/Morii-OS/mori-os/releases/tag/morios-1.3.0
+date: 2026-12-29
+
+# Every line below is prose this release chose to publish about itself, and it is the prose
+# Settings shows on the Software Update page. Nothing here is a sentence the application
+# writes: an index that left these out is shown on that page as a release that says nothing.
+intro: Mori 1.3 sets the size of the dock's icons apart from the size of its background, describes a release on the Software Update page before it asks anybody to install it, and shows the Mori Bloom on the About page.
+feature: Settings > Dock has two controls now: Icon size and Background size, each stored on its own and each previewed live as it moves.
+feature: Changing the icons leaves the dock's thickness, its corner radius, its padding and the strip of screen it reserves where they were, and the other way round.
+feature: The Software Update page reads a release's own name, introduction, new features, improvements and bug fixes out of the signed index the packages arrived in.
+feature: A release longer than four lines of description folds behind Show more, so the page stays a decision rather than turning into a changelog.
+feature: Security fixes are listed from the archive's flag on the packages pending on this machine, and the download size is the total the index weighed them at.
+improvement: The dock keeps its place on the screen when an icon grows, because the room it reserves comes from the background rather than from the icons.
+improvement: Settings panes take their surface colours from one named set instead of a value written out on each page.
+improvement: The Settings About page leads with the Mori Bloom artwork the boot splash uses, at its full colour and on its own square.
+fix: The About page no longer titled itself Cutefish on the one screen that answers what this computer is running.

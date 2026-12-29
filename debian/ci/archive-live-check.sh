@@ -87,7 +87,7 @@ else
   say "archive live check: $passed passed, $((failed + 1)) failed"
   exit 1
 fi
-signer="$(grep -oE 'using [A-Za-z]+ key [0-9A-F]+' <<<"$verify_out" | sed -n '1p' | awk '{print $NF}')"
+signer="$(grep -oE 'using [A-Za-z]+ key [0-9A-F]+' <<<"$verify_out" | sed -n '1p' | awk '{print $NF}' || true)"
 if [[ $signer == "$subkey" ]]; then
   ok "the signature is from the subkey the keyring names (${signer: -16})"
 elif [[ $signer == "$primary" ]]; then

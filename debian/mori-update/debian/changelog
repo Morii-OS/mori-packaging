@@ -1,3 +1,96 @@
+mori-update (8) UNRELEASED; urgency=medium
+
+  * The signed index can now describe a release, and the updater passes the
+    description through. debian/release-info gained an intro line and repeatable
+    feature, improvement and fix lines; debian/publish.sh stamps them as
+    Mori-Release-Intro and numbered Mori-Release-Feature-N,
+    Mori-Release-Improvement-N and Mori-Release-Fix-N fields inside the same
+    signature that already carries the package list, and release_summary()
+    reports them to a reader as intro, features, improvements and fixes.
+
+    Numbering rather than repeating a field name is deliberate: the index reader
+    keeps only the first value of a repeated name, so a five-line release note
+    would have reached a desktop as one line. Lists stop at the first missing
+    number, so an index cannot make the fifth item read as the third.
+
+    publish.sh refuses a section longer than twelve lines, a line longer than 200
+    characters and an intro longer than 320, because the Settings page shows these
+    as sentences under headings and a release that cannot say itself that briefly
+    belongs on the notes page its link opens. debian/ci/check-versions.sh states
+    the same limits before a build host ever runs publish.sh.
+
+    Security fixes are not part of this prose. The updater already knows which
+    pending packages the index flagged as closing a finding, and that count is a
+    fact about the machine being updated rather than a sentence about the release.
+
+  * debian/ci/test-publish.sh step 6 covers the stamping and all three refusals,
+    including that a release-info staged for another suite stamps neither its
+    version nor its prose. debian/ci/test-mori-update.sh step 16 asserts the
+    lists arrive in the order published, and step 17b that an index carrying no
+    release identity yields no version, no name and no lists at all - so a page
+    can tell "this archive names no release" apart from "this release has no
+    notes" instead of showing blank lines for either.
+
+ -- Mori OS <mori-os@noreply.local>  Tue, 29 Dec 2026 09:05:00 +0000
+
+mori-update (7) UNRELEASED; urgency=medium
+
+  * The signed index now carries a Mori release identity, and status, check and
+    verify read it. debian/publish.sh stamps Mori-Version, Mori-Release-Name,
+    Mori-Channel, Mori-Release-Notes and Mori-Release-Date into
+    dists/<suite>/Release from debian/release-info before signing, so what an
+    installed system reports as "the available release" is a value inside a
+    signature it already verified rather than a string the Settings application
+    was compiled with. A notes URL that is not a Mori release page is dropped at
+    publish time and, if it reaches a reader some other way, refused there too and
+    named as rejected: an index cannot hand a desktop a link to open.
+    debian/ci/test-mori-update.sh steps 16 and 17 cover both, the second by
+    re-signing an index that points elsewhere with the real archive key.
+
+  * Pending rows carry their description and, when Mori flagged the package, the
+    security reason. debian/security-flags names the published versions that close
+    a finding; publish.sh writes XB-Mori-Security into the index for them and
+    aborts if a flag names a version the index does not publish, so a claim cannot
+    rot into an assertion about a build nobody is shipping. status prints the
+    reason next to the package, and the D-Bus interface publishes it.
+
+  * A package the database says ought to be installed and is not is detected,
+    reported, and is a reason not to install. Measured on the installed validation
+    system: dpkg refused a downgrade and left a desktop package half-configured
+    while apt listed it upgradable. status now lists it and says what to run;
+    apply refuses before asking apt for anything when the set it was about to
+    install is itself broken, and names the repair. Read from dpkg's own status
+    triple rather than from the prose of dpkg --audit, which follows the locale and
+    reports every package of a copied database as missing its admin files.
+
+  * An interrupted apply is recorded as interrupted and says how to get out. Ctrl-C
+    during the download leaves the installed system untouched, clears apt's partial
+    fragments, and records the stage; during the install the record carries what
+    dpkg then reports as unconfigured. The guidance separates repairing the package
+    set - apt-get -f install, or mori-update rollback to the retained files - from
+    restoring a whole previous system, which this layout cannot do and which no
+    message here claims. rollback refuses to "undo" a run that installed nothing.
+
+  * An unreadable package database is an error, not an empty system. dpkg-query
+    writes its complaint to stderr and exits 2; the read merged stderr into stdout,
+    saw text that was not a record, and returned nothing installed - which means no
+    pending update, which means exit 0 and a desktop saying the system is up to
+    date. A refusal to read now fails, and status reports it as broken_unknown
+    rather than as "nothing broken".
+
+  * Installed versions ahead of the archive are reported instead of passing as
+    "nothing to do", because Mori does not downgrade and a person cannot tell an
+    empty archive, an unreachable one and an out-of-date one apart otherwise.
+
+  * debian/build.sh builds native packages at all. mori-archive-keyring keeps its
+    payload in keyring/ and etc/ beside debian/, and the native path copied only
+    debian/ into the build tree, so dh_install failed with "missing files,
+    aborting" and the package could not be built from a clean checkout. It now
+    copies the project directory and takes debian/ from the packaging repository,
+    which is what the quilt path already did.
+
+ -- Mori OS <mori-os@noreply.local>  Mon, 28 Dec 2026 17:20:00 +0000
+
 mori-update (6) UNRELEASED; urgency=medium
 
   * apply refreshes apt's lists when they disagree with the signed index. On the

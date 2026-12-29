@@ -76,6 +76,15 @@ class Blocked(Failure):
     """A reason nothing can be installed until a person changes something."""
 
 
+class Interrupted(Failure):
+    """A run a person or a power cut stopped part way through.
+
+    It is a Failure because the exit code has to say the change did not complete.
+    It is separate so the message can be the recovery one rather than a generic
+    error, and so the history record already written is not double-written.
+    """
+
+
 def now():
     return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
 
@@ -320,6 +329,13 @@ class Metadata:
         self.packages_sha = ''
         self.offers = {}
         self.expires = 0
+        # Fields of the inner Release, which the signature above covers. Mori's
+        # own fields (Mori-Version, Mori-Release-Name, Mori-Channel,
+        # Mori-Release-Notes) are written there by debian/publish.sh from
+        # debian/release-info, so a release name and its notes arrive over the
+        # same authenticated channel as the package list rather than from an
+        # unsigned endpoint a desktop would have to trust on its own.
+        self.release_info = {}
 
     def load(self):
         self._release()
@@ -409,6 +425,7 @@ class Metadata:
         # rather than read from whatever apt left in its own cache.
         body = clearsigned_body(self.release.decode('utf-8', 'replace'))
         self.checksums = {}
+        self.release_info = {}
         wanted_field = None
         for line in body.splitlines():
             match = re.match(r'^(MD5Sum|SHA1|SHA256|SHA512):\s*$', line.strip() or line)
@@ -422,6 +439,12 @@ class Metadata:
                     continue
             if line.strip() and not line.startswith(' '):
                 wanted_field = None
+                # A top-level Release field. Only the first value of a repeated
+                # name is kept; nothing here is used to decide whether to
+                # install, only what a desktop is told about the release.
+                field = re.match(r'^([A-Za-z0-9-]+):\s*(.*?)\s*$', line)
+                if field and field.group(1) not in self.release_info:
+                    self.release_info[field.group(1)] = field.group(2)
         candidates = [self.path + '.xz', self.path + '.gz', self.path]
         wanted = next((name for name in candidates if name in self.checksums), None)
         if wanted is None:
@@ -458,6 +481,19 @@ class Metadata:
                 'size': int(first(stanza, 'Size', '0') or 0),
                 'architecture': architecture,
                 'source': self.source.url,
+                # What a person reading an update list needs: one line about the
+                # package, and whether Mori labelled it a security fix. The
+                # summary is apt's own first Description line; the security flag
+                # is XB-Mori-Security, which debian/publish.sh stamps out of
+                # debian/security-flags, so it is covered by the index hash inside
+                # the signature rather than by a claim in a web page.
+                'summary': first(stanza, 'Description'),
+                # XB-Mori-Security carries Mori's reason, not a bare yes: a person
+                # deciding whether to install now wants to know which finding it
+                # closes. The value is text from the signed index, so it is quoted
+                # here and never used as a command or a URL.
+                'security': bool(first(stanza, 'XB-Mori-Security').strip()),
+                'security_note': first(stanza, 'XB-Mori-Security').strip(),
             }
 
 
@@ -588,8 +624,14 @@ class System:
         if admindir and admindir != '/var/lib/dpkg':
             argv.append('--admindir=%s' % admindir)
         result = run(argv)
-        if result.returncode != 0 and not result.stdout:
-            raise Failure('dpkg-query failed: %s' % result.stdout.strip())
+        # dpkg-query exits 1 when it knows no package at all and 2 when it could not
+        # read the database. Both look like empty output here, because run() merges
+        # stderr into stdout, and treating a refusal to read as "nothing is installed"
+        # would report an unreadable system as up to date.
+        records = [line for line in result.stdout.splitlines() if '\t' in line]
+        if result.returncode not in (0, 1) or (result.returncode and not records):
+            raise Failure('dpkg-query could not read %s: %s'
+                          % (admindir, result.stdout.strip()))
         out = {}
         for line in result.stdout.splitlines():
             fields = line.split('\t')
@@ -613,6 +655,87 @@ def pending_set(metadata, installed):
             row = dict(offer)
             row['installed'] = current
             out.append(row)
+    return out
+
+
+def behind_set(metadata, installed):
+    """Installed versions the archive holds only an older copy of.
+
+    Mori never downgrades, so these are not updates. Saying so is the point: a
+    system ahead of the archive - a testing pocket, a hand-installed build - reads
+    as "nothing to do" otherwise, and the person cannot tell whether the archive is
+    empty, unreachable, or simply behind them.
+    """
+    out = []
+    for name, offer in sorted(metadata.offers.items()):
+        current = installed.get(name)
+        if current and current != offer['version'] and \
+                version_newer(current, offer['version']):
+            out.append({'package': name, 'installed': current,
+                        'archive': offer['version']})
+    return out
+
+
+def release_list(info, field):
+    """One numbered group of Mori-Release-<field>-N values, in the order published.
+
+    debian/publish.sh numbers the prose rather than repeating a field name because the
+    reader above keeps only the first value of a repeated name. The list stops at the
+    first number that is absent, so an index that skips a line cannot make the page show
+    the fourth item as the third.
+    """
+    out = []
+    index = 1
+    while True:
+        value = info.get('Mori-Release-%s-%d' % (field, index), '')
+        if not value:
+            break
+        out.append(value)
+        index += 1
+    return out
+
+
+def release_summary(metadata):
+    """What the signed index says this release is, or {} when it says nothing.
+
+    An archive published before Mori's release fields existed still verifies and
+    still updates; the desktop simply has no name to show, and says so rather than
+    inventing one.
+    """
+    info = metadata.release_info or {}
+    out = {}
+    for field, key in (('Mori-Version', 'version'),
+                       ('Mori-Release-Name', 'name'),
+                       ('Mori-Channel', 'channel'),
+                       ('Mori-Release-Notes', 'notes'),
+                       ('Mori-Release-Date', 'date'),
+                       ('Mori-Release-Intro', 'intro'),
+                       ('Origin', 'origin'),
+                       ('Label', 'label'),
+                       ('Suite', 'suite'),
+                       ('Codename', 'codename'),
+                       ('Date', 'index_date')):
+        value = info.get(field, '')
+        if value:
+            out[key] = value
+    # The three prose lists cross D-Bus as one string each, newline separated, because the
+    # Release property is a{ss} and widening it would break a client built against Mori 1.1
+    # for no reason: the page splits the line it reads.
+    for field, key in (('Feature', 'features'),
+                       ('Improvement', 'improvements'),
+                       ('Fix', 'fixes')):
+        items = release_list(info, field)
+        if items:
+            out[key] = '\n'.join(items)
+    notes = out.get('notes', '')
+    # The notes field is a published URL. Nothing here follows it: a value that
+    # is not an https URI to Mori's own release pages is dropped rather than
+    # handed to a browser, so a tampered index cannot point a desktop somewhere
+    # else - and a tampered index would not have verified in the first place.
+    if notes and not re.match(r'^https://github\.com/Morii-OS/mori-os/releases/'
+                              r'(tag|download)/[A-Za-z0-9._/-]+$', notes):
+        out.pop('notes')
+        out['notes_rejected'] = notes
     return out
 
 
@@ -848,9 +971,14 @@ def status_payload(config):
         'signer': '',
         'archive': '',
         'index_sha256': '',
+        'release': {},
+        'security': 0,
+        'behind': [],
+        'broken': [],
+        'broken_unknown': '',
     }
     try:
-        metadata, pending, _have, notes = plan_upgrade(config)
+        metadata, pending, have, notes = plan_upgrade(config)
     except Blocked as error:
         payload['status'] = 'no-archive' if 'no apt source' in str(error) else 'blocked'
         payload['notes'] = [str(error)]
@@ -861,13 +989,99 @@ def status_payload(config):
         return payload
     payload['notes'] = notes
     payload['pending'] = [{'package': row['package'], 'from': row['installed'],
-                           'to': row['version'], 'size': row['size']} for row in pending]
+                           'to': row['version'], 'size': row['size'],
+                           'summary': row['summary'], 'security': row['security'],
+                           'security_note': row['security_note']}
+                          for row in pending]
     payload['bytes'] = sum(row['size'] for row in pending)
+    payload['security'] = sum(1 for row in pending if row['security'])
     payload['status'] = 'available' if pending else 'up-to-date'
     payload['signer'] = metadata.signer
     payload['archive'] = metadata.source.url
     payload['index_sha256'] = metadata.packages_sha
+    payload['release'] = release_summary(metadata)
+    payload['behind'] = behind_set(metadata, have)
+    # A database that will not answer is itself something the person has to be told,
+    # and it must not arrive as a traceback out of a status command.
+    try:
+        payload['broken'] = broken_packages(config)
+    except Failure as error:
+        payload['broken'] = []
+        payload['broken_unknown'] = str(error)
+        payload['notes'].append(str(error))
+    if payload['behind']:
+        payload['notes'].append(
+            '%d package(s) are installed ahead of the archive (%s). Mori does not '
+            'downgrade, so these stay as they are.'
+            % (len(payload['behind']),
+               ', '.join('%s %s>%s' % (r['package'], r['archive'], r['installed'])
+                         for r in payload['behind'][:4])))
+    if payload['broken']:
+        payload['notes'].append(
+            'dpkg reports %d package(s) not fully configured: %s. Fix that before '
+            'applying an update - apt-get -f install, or mori-update rollback to the '
+            'last history record.' % (len(payload['broken']),
+                                      ', '.join(payload['broken'][:8])))
     return payload
+
+
+def broken_packages(config):
+    """Names the database says ought to be installed and is not fully installed.
+
+    Read from dpkg's own status triple rather than from `dpkg --audit`. Audit is the
+    same question asked for a person to read: it groups by kind of damage, its wording
+    follows the locale, and a database copied without its admin directory trips the
+    "missing the list control file" group for every package on it. The triple - what
+    was wanted, what state it reached, who is allowed to change it - is the field dpkg
+    itself decides from, so it is what a refusal to install on top of must be decided
+    from too.
+
+    A half-configured package makes the next apt run behave in ways that depend on which
+    maintainer script stopped. An updater that cannot see that cannot warn about it, and
+    a history record written afterwards reads as though this run had caused it.
+    """
+    result = run(['dpkg-query', '-W', '-f', '${Package}\t${Status}\n'],
+                 env=_admindir_env(config))
+    if result.returncode != 0:
+        raise Failure('dpkg-query could not read the package database at %s: %s'
+                      % (config['admindir'], result.stdout.strip()))
+    names = []
+    for line in result.stdout.splitlines():
+        fields = line.split('\t')
+        if len(fields) != 2:
+            continue
+        name = fields[0].strip()
+        status = fields[1].split()
+        if len(status) < 3 or not name:
+            continue
+        want, _privacy, state = status[0], status[1], status[2]
+        # 'deinstall' and 'purge' mean somebody asked for the package to be gone, so a
+        # leftover state is not a broken installation. 'unknown' is what dpkg calls a
+        # package it has heard of but never had.
+        if want in ('install', 'hold') and state != 'installed':
+            names.append(name)
+    return names
+
+
+def _admindir_env(config):
+    """An environment that points dpkg at the database this run was told to read."""
+    admindir = config['admindir']
+    if not admindir or admindir == '/var/lib/dpkg':
+        return None
+    return dict(os.environ, DPKG_ADMINDIR=admindir)
+
+
+def describe_pending(row):
+    """One pending package as a person reads it: the versions, then what it is.
+
+    A security line names Mori's reason rather than a bare tag, because "this one
+    matters more" without a cause is the kind of claim a person skips.
+    """
+    print('  %-32s %s -> %s%s' % (row['package'], row['from'], row['to'],
+                                  '  [security] %s' % row['security_note']
+                                  if row.get('security') else ''))
+    if row['summary']:
+        print('      %s' % row['summary'])
 
 
 def command_status(config, args):
@@ -880,10 +1094,25 @@ def command_status(config, args):
         print('key:         %s (signed by %s)' % (payload['fingerprint'] or 'unknown',
                                                   payload['signer'] or 'nothing'))
         print('suite:       %s / %s' % (payload['suite'], payload['architecture']))
+        release = payload['release']
+        if release.get('version'):
+            print('release:     %s%s' % (release['version'],
+                                         ' (%s)' % release['name']
+                                         if release.get('name') else ''))
+        if release.get('notes'):
+            print('notes:       %s' % release['notes'])
+        elif release.get('notes_rejected'):
+            print('notes:       refused: %s is not a Mori release URL'
+                  % release['notes_rejected'])
         print('pending:     %d packages, %s' % (len(payload['pending']),
                                                 format_bytes(payload['bytes'])))
+        if payload['security']:
+            print('security:    %d of them flagged by Mori as security fixes'
+                  % payload['security'])
         for row in take(payload['pending'], args.limit):
-            print('  %-32s %s -> %s' % (row['package'], row['from'], row['to']))
+            describe_pending(row)
+        if payload['broken']:
+            print('broken:      %s' % ', '.join(payload['broken']))
         for note in payload['notes']:
             print('note:        %s' % note)
     write_status(config, payload)
@@ -900,11 +1129,18 @@ def command_check(config, args):
         print('No update is offered by %s for %s.' % (payload['archive'], payload['suite']))
         return EXIT_OK
     if payload['status'] == 'available':
+        release = payload['release']
         print('%d update(s) offered by %s, %s:' % (len(payload['pending']),
                                                    payload['archive'],
                                                    format_bytes(payload['bytes'])))
+        if release.get('version'):
+            print('  release: %s%s' % (release['version'],
+                                       ' (%s)' % release['name']
+                                       if release.get('name') else ''))
+        if payload['security']:
+            print('  security: %d flagged by Mori' % payload['security'])
         for row in payload['pending']:
-            print('  %-32s %s -> %s' % (row['package'], row['from'], row['to']))
+            describe_pending(row)
         return EXIT_OK
     print('mori-update check: %s' % '\n'.join(payload['notes']))
     return EXIT_BLOCKED
@@ -949,8 +1185,118 @@ def command_verify(config, args):
               % (len(metadata.offers), len([o for o in metadata.offers.values()
                                             if o['architecture'] == config['architecture']]),
                  config['architecture']))
+        release = release_summary(metadata)
+        # Read out of the clearsigned body, so these lines are covered by the
+        # signature verified above; an index that names another release or points
+        # the notes elsewhere fails verification before it is ever printed.
+        print('release      %s' % (release.get('version') or 'the index names no version'))
+        if release.get('name'):
+            print('name         %s' % release['name'])
+        if release.get('channel'):
+            print('channel      %s' % release['channel'])
+        if release.get('notes'):
+            print('notes        %s' % release['notes'])
+        elif release.get('notes_rejected'):
+            print('notes        refused: %s is not a Mori release URL'
+                  % release['notes_rejected'])
         return EXIT_OK
     raise last or Blocked('nothing verified')
+
+
+def clear_partial(config):
+    """Removes apt's stopped-download fragments, and says what it removed.
+
+    apt keeps an unfinished .deb under /var/cache/apt/archives/partial. Leaving it
+    is not dangerous, but "the download was interrupted" and a directory of unnamed
+    fragments is a state nobody can reason about, so they are cleared and counted.
+    """
+    partial = os.path.join(config['cache_archives'], 'partial')
+    if not os.path.isdir(partial):
+        return 0
+    removed = 0
+    for name in os.listdir(partial):
+        try:
+            os.remove(os.path.join(partial, name))
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def carry_apply_interrupt(config, stage, tag, started, metadata, expected, names,
+                          notes):
+    """Records an interrupted apply and returns the recovery text for it.
+
+    The two stages have different consequences and must not share a message. An
+    interrupt during the download leaves the installed system untouched - the fix is
+    to run it again. An interrupt during the install can leave a package
+    half-configured, which apt repairs with -f install; only dpkg is asked whether
+    that happened, because it is the one thing that knows.
+
+    What is deliberately not claimed here: a full-system rollback. This program
+    restores package contents from retained .deb files, and it can report whether
+    GRUB still lists a previous kernel. Neither is a way back to a whole previous
+    system state once a maintainer script has written to configuration or a
+    database, so the guidance names package recovery and OS recovery separately.
+    """
+    broken = []
+    try:
+        broken = broken_packages(config)
+    except Failure:
+        pass
+    cleared = 0
+    try:
+        cleared = clear_partial(config)
+    except OSError:
+        pass
+    record = {
+        'id': tag,
+        'action': 'apply',
+        'started': started,
+        'finished': now(),
+        # 'interrupted', not 'failed': the difference matters to whoever reads it,
+        # because a failure means apt said no and an interrupt means the run stopped.
+        'status': 'interrupted',
+        'stage': stage,
+        'exit': None,
+        'archive': metadata.source.url,
+        'suite': metadata.source.suite,
+        'architecture': config['architecture'],
+        'key_id': metadata.signer,
+        'key_fingerprint': read_name(config['fingerprint_file']),
+        'index_sha256': metadata.packages_sha,
+        'packages': [{'package': name, 'from': expected[name]['installed'],
+                      'to': expected[name]['version'],
+                      'sha256': expected[name]['sha256']} for name in names],
+        'interrupted_broken': broken,
+        'partial_cleared': cleared,
+        'kernel_running': running_kernel(),
+        'boot_id': boot_id(),
+        'notes': list(notes) + ['interrupted during %s by a signal' % stage],
+    }
+    history(config).append(record)
+    retain(config, tag, [os.path.basename(expected[name]['filename'])
+                         for name in names])
+    if stage == 'download':
+        return ('Interrupted while downloading. Nothing was installed and no '
+                'installed package changed; %d partial download(s) were cleared. '
+                'Re-run "mori-update apply --yes" - history record %s exists so the '
+                'previous set stays available to roll back to.'
+                % (cleared, tag))
+    if broken:
+        return ('Interrupted during installation with dpkg reporting %s not fully '
+                'configured. Repair the packages first: "apt-get -f install". If that '
+                'cannot finish, "mori-update rollback %s" puts the retained previous '
+                'versions back; %s. That recovers packages only - a system whose '
+                'configuration files or databases were already written to is not '
+                'restored by it, and needs the previous kernel from GRUB or a '
+                'reinstall. History record %s.'
+                % (', '.join(broken), tag, boot_summary(), tag))
+    return ('Interrupted during installation; dpkg reports nothing left '
+            'half-configured, so the package set is consistent. Re-run "mori-update '
+            'apply --yes" to take the update again, or "mori-update rollback %s" to '
+            'put the retained previous versions back. That recovers packages only, '
+            'not the whole system state. History record %s.' % (tag, tag))
 
 
 def command_apply(config, args):
@@ -983,29 +1329,52 @@ def command_apply(config, args):
                              ', '.join(guarded)))
         expected = {row['package']: row for row in chosen}
         names = sorted({row['package'] for row in chosen})
+        # dpkg's own answer to "is anything already half-installed". An update run
+        # on top of it is the case where an updater does damage quietly: apt would
+        # configure the old breakage as a side effect of installing the new thing,
+        # and the history record would read as though this run had caused it.
+        broken = broken_packages(config)
+        if broken:
+            inside = sorted(set(broken) & set(names))
+            if inside:
+                raise Blocked('dpkg reports %s as not fully installed, and this '
+                              'update would install over it. Repair first: '
+                              'apt-get -f install, or mori-update rollback to the '
+                              'last record. Nothing was downloaded or installed.'
+                              % ', '.join(inside))
+            print('Noting: dpkg reports %s not fully installed. They are not part '
+                  'of this set, so this run leaves them as they are.'
+                  % ', '.join(broken))
         ensure_apt_offers(config, names, expected)
-        print('Downloading %d package(s) from %s' % (len(names), metadata.source.url))
-        result = System(config).apt('install', '-y', '--no-install-recommends',
-                                    '--download-only', *names)
-        if result.returncode != 0:
-            raise Failure('the download failed:\n%s' % result.stdout.strip())
-        checked = {}
-        for name in names:
-            row = expected[name]
-            path = os.path.join(config['cache_archives'],
-                                os.path.basename(row['filename']))
-            if not os.path.exists(path):
-                raise Failure('%s was not left in %s by the download'
-                              % (name, config['cache_archives']))
-            digest = sha256_file(path)
-            if digest != row['sha256']:
-                raise Blocked('%s hashes to %s; the signed index says %s. Nothing '
-                              'was installed.' % (name, digest, row['sha256']))
-            checked[name] = path
         tag = new_id()
         started = now()
-        print('Installing %d package(s)' % len(checked))
-        result = System(config).apt('install', '-y', '--no-install-recommends', *names)
+        stage = 'download'
+        print('Downloading %d package(s) from %s' % (len(names), metadata.source.url))
+        try:
+            result = System(config).apt('install', '-y', '--no-install-recommends',
+                                        '--download-only', *names)
+            if result.returncode != 0:
+                raise Failure('the download failed:\n%s' % result.stdout.strip())
+            checked = {}
+            for name in names:
+                row = expected[name]
+                path = os.path.join(config['cache_archives'],
+                                    os.path.basename(row['filename']))
+                if not os.path.exists(path):
+                    raise Failure('%s was not left in %s by the download'
+                                  % (name, config['cache_archives']))
+                digest = sha256_file(path)
+                if digest != row['sha256']:
+                    raise Blocked('%s hashes to %s; the signed index says %s. Nothing '
+                                  'was installed.' % (name, digest, row['sha256']))
+                checked[name] = path
+            stage = 'install'
+            print('Installing %d package(s)' % len(checked))
+            result = System(config).apt('install', '-y', '--no-install-recommends',
+                                        *names)
+        except KeyboardInterrupt:
+            raise Interrupted(carry_apply_interrupt(config, stage, tag, started,
+                                                    metadata, expected, names, notes))
         finished = now()
         record = {
             'id': tag,
@@ -1032,13 +1401,22 @@ def command_apply(config, args):
         }
         if result.returncode != 0:
             record['output'] = result.stdout.strip()[-4000:]
+            # dpkg is asked what state the failed run left, because "apt-get install
+            # failed" alone does not say whether the system is consistent.
+            record['failed_broken'] = broken_packages(config)
         history(config).append(record)
         retain(config, tag, [os.path.basename(expected[n]['filename']) for n in names])
         if result.returncode != 0:
             print(result.stdout.strip())
-            raise Failure('apt-get install failed; the history record is %s, and '
-                          'mori-update rollback %s can put the previous set back'
-                          % (tag, tag))
+            left = ', '.join(record.get('failed_broken') or [])
+            raise Failure('apt-get install failed%s. First repair with "apt-get -f '
+                          'install"; if that cannot finish, "mori-update rollback %s" '
+                          'puts the retained previous versions back. Both recover '
+                          'packages only, not the whole system - configuration and '
+                          'data a maintainer script already changed stay changed. '
+                          'History record %s.'
+                          % (' and left %s not fully configured' % left if left else '',
+                             tag, tag))
         print('Installed. History record %s.' % tag)
         if removals:
             print('Removed by apt as part of it: %s' % ', '.join(removals))
@@ -1078,6 +1456,10 @@ def command_history(config, args):
         print('%s  %-7s %s  %s  key %s' % (
             record.get('id'), record.get('status'), record.get('started'),
             summary, record.get('key_id') or '?'))
+        if record.get('status') == 'interrupted':
+            print('    stopped during %s; %d package(s) were left not fully '
+                  'configured by it'
+                  % (record.get('stage'), len(record.get('interrupted_broken') or [])))
         for row in packages[:detail]:
             print('    %-32s %s -> %s' % (row['package'], row['from'], row['to']))
         if record.get('removals'):
@@ -1090,6 +1472,10 @@ def command_rollback(config, args):
     if not args.yes:
         raise Blocked('rollback changes the system. Re-run with --yes.')
     record = history(config).find(args.identifier)
+    if record.get('status') == 'interrupted' and record.get('stage') == 'download':
+        raise Blocked('%s was interrupted while downloading, so it installed '
+                      'nothing and there is nothing for it to roll back. Re-run '
+                      '"mori-update apply --yes".' % record['id'])
     directory = os.path.join(config['retain_dir'], record['id'])
     manifest = os.path.join(directory, 'manifest.json')
     if not os.path.exists(manifest):
@@ -1253,8 +1639,17 @@ def main(argv=None):
     except Blocked as error:
         print('mori-update: %s' % error, file=sys.stderr)
         return EXIT_BLOCKED
+    except Interrupted as error:
+        # The history record is already written by the time this is reached; what is
+        # left to say is how to get out of the state.
+        print('mori-update: %s' % error, file=sys.stderr)
+        return EXIT_FAILURE
     except Failure as error:
         print('mori-update: %s' % error, file=sys.stderr)
+        return EXIT_FAILURE
+    except KeyboardInterrupt:
+        print('mori-update: interrupted before any package operation was started',
+              file=sys.stderr)
         return EXIT_FAILURE
     except BrokenPipeError:
         return EXIT_OK
