@@ -15,6 +15,14 @@ cutefish-desktop (1.2.0) UNRELEASED; urgency=medium
     already have it, because dpkg otherwise keeps a conffile no package claims.
     Mori's own archive arrives from mori-archive-keyring, which ships the source
     and the keyring as a conffile Mori can rotate.
+  * The transitional packages own nothing. cutefish-desktop.install carried the
+    same two lines as mori-desktop.install and cutefish-release.preinst asked for
+    the /usr/lib/os-release diversion mori-release.preinst had just taken, so dpkg
+    refused a transaction that installed both names: a file cannot belong to two
+    packages and dpkg-divert allows one owner per path. Both files are deleted, which
+    is the shape the published 1.1 binaries already have - documentation only, and a
+    postrm with no preinst - and debian/ci/rename-static-check.sh now fails a rename
+    whose transitional owns files or acts on the filesystem.
 
  -- Mori OS <devel@morii-os.invalid>  Mon, 28 Dec 2026 17:25:00 +0000
 
