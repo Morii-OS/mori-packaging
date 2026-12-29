@@ -93,6 +93,26 @@ so the transitional's second stanza moves the install to debian/tmp and $newpkg 
     report "$oldpkg" "$tdir/control: the transitional is not in Section: oldlibs"
   fi
 
+  # The transitional has to be empty on purpose. It owns no files and creates no diversion,
+  # because the renamed package beside it already does both, and it installs at zero size so a
+  # system can be moved off the old name without anything moving.
+  #
+  # A file named after the old package is not silently ignored here, the way the leftover above
+  # is: the package exists, so debhelper reads $oldpkg.install and runs $oldpkg.preinst. The
+  # build then succeeds and the result cannot be installed - which is what happened when the
+  # wave left cutefish-desktop.install and cutefish-release.preinst behind. dpkg refused to
+  # unpack the transitional over /etc/firefox/policies/policies.json, a file mori-desktop already
+  # owned, and its preinst asked for a diversion mori-release's preinst had just taken, because
+  # dpkg-divert allows exactly one owner per diverted path and a second --add is an error rather
+  # than a second record. Only the postrm is legitimate, because that is what ends a diversion the
+  # pre-rename package recorded on a system where the handover never ran.
+  for suffix in install install-arch-indep links triggers preinst postinst prerm; do
+    if [[ -e "$tdir/$oldpkg.$suffix" ]]; then
+      report "$oldpkg" "$tdir/$oldpkg.$suffix makes the transitional own files or act on the \
+filesystem; it must install at zero size beside $newpkg, and only $oldpkg.postrm belongs there"
+    fi
+  done
+
   # An old name must not survive as a dependency anywhere: it is either the transitional or
   # a package that cannot be satisfied once the wave is published.
   while IFS= read -r ref; do
