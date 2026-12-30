@@ -14,14 +14,20 @@
 #   /repo-new   an archive that carries the mori-* names
 #
 # SUITE is the suite inside both, and SIGNED how apt is told to trust them.
+#
+# MORI_RENAME_PAIRS names the pair list. It defaults to the checked-in rename-pairs.txt, and
+# migration-test.sh points it at the subset of pairs still pending between the two archives it was
+# given: rename-pairs.txt is the whole history of the migration, so a release that performs none of
+# the remaining ones has nothing left to compare, and asserting against the history would report a
+# rename that happened two releases ago as a defect of this one.
 set -Eeuo pipefail
 
 old=${OLD_REPO:-/repo-old}
 new=${NEW_REPO:-/repo-new}
 signed=${SIGNED:-trusted=yes}
 suite=${SUITE:?SUITE is not set}
-pairs="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/rename-pairs.txt"
-[[ -s $pairs ]] || { echo "no rename-pairs.txt beside this script" >&2; exit 1; }
+pairs=${MORI_RENAME_PAIRS:-"$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/rename-pairs.txt"}
+[[ -s $pairs ]] || { echo "no readable rename pair list at $pairs" >&2; exit 1; }
 
 # payload_of <package>: how many real files that name owns outside its documentation directory.
 #
