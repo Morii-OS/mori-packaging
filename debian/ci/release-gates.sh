@@ -243,11 +243,23 @@ for row in "${gates[@]}"; do
       ;;
   esac
 
+  # Every other gate finds its own input in the tree; migration-test.sh needs to be *told*, because
+  # the archive a machine is already on is not something this checkout can invent. Passing the two
+  # directories the operator named is the difference between a migration gate that ran and one that
+  # printed a usage line and exited 1 while the summary still counted fourteen gates as run here.
+  gate_args=()
+  if [[ "$id" == migration ]]; then
+    mwork="${MIG_WORK:-$log_dir/migration-work}"
+    mkdir -p "$mwork"
+    gate_args=("$MORI_OLD_DEBS" "$MORI_NEW_DEBS" "$mwork")
+    gate_env+=("MIG_WORK=$mwork" "MIG_RESET=${MIG_RESET:-1}")
+  fi
+
   status=0
   if [[ "$cmd" == *.py ]]; then
-    (cd "$tree" && env ${gate_env[@]+"${gate_env[@]}"} python3 "$cmd") > "$log_dir/$id.log" 2>&1 || status=$?
+    (cd "$tree" && env ${gate_env[@]+"${gate_env[@]}"} python3 "$cmd" ${gate_args[@]+"${gate_args[@]}"}) > "$log_dir/$id.log" 2>&1 || status=$?
   else
-    (cd "$tree" && env ${gate_env[@]+"${gate_env[@]}"} bash "$cmd") > "$log_dir/$id.log" 2>&1 || status=$?
+    (cd "$tree" && env ${gate_env[@]+"${gate_env[@]}"} bash "$cmd" ${gate_args[@]+"${gate_args[@]}"}) > "$log_dir/$id.log" 2>&1 || status=$?
   fi
   if (( status == 0 )); then
     say "        ok  $(tail -n 3 "$log_dir/$id.log" | grep -Eo '[0-9]+ passed, [0-9]+ failed' | tail -1 || printf 'exit 0')"
@@ -288,11 +300,24 @@ if (( ${#failures[@]} > 0 )); then
     say "  failed   $failure"
   done
 fi
-if [[ "$mode" == release && ${#skipped[@]} -gt 0 ]]; then
+# A `job` gate is not a gate this host left unrun: the install check runs inside the packaging
+# pipeline, on the artifacts of that same run, and `runnable job` returns false on every host
+# including this one. Counting it here meant the paragraph below printed on every single release -
+# "refused", on a release that had run everything it can run - which is how a warning stops being
+# read. A real gap is already counted as a failure above, so this refusal now fires only when a
+# gate that *could* have run here did not, and it exits 1 so the verdict and the exit code cannot
+# disagree about whether a release may go out.
+refusable=()
+for skip in ${skipped[@]+"${skipped[@]}"}; do
+  [[ "${skip##*|}" == job ]] || refusable+=("$skip")
+done
+if [[ "$mode" == release && ${#refusable[@]} -gt 0 ]]; then
   say ""
-  say "--release refused: ${#skipped[@]} gate(s) did not run. A release published without"
-  say "the key custody check or the migration test is a release whose trust chain and"
-  say "upgrade path nobody looked at. Run this on the signing host."
+  say "--release refused: ${#refusable[@]} gate(s) that could have run here did not:"
+  for skip in "${refusable[@]}"; do say "  ${skip%%|*}"; done
+  say "A release published without the key custody check or the migration test is a release whose"
+  say "trust chain and upgrade path nobody looked at. Run this on the signing host."
+  exit 1
 fi
 
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then

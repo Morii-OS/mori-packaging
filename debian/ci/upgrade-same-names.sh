@@ -56,7 +56,10 @@ if [[ $seed == *$'\n'* || $expect == *$'\n'* ]]; then
 fi
 
 fail=0
-check() { if ! eval "$2"; then echo "FAIL $1" >&2; fail=1; else echo "ok   $1"; fi; }
+ok_count=0
+# Checked by release-gates.sh, which reports a gate's own counts rather than "exit 0", so an
+# upgrade that passed eleven of sixteen assertions could not be shown as a green gate.
+check() { if ! eval "$2"; then echo "FAIL $1" >&2; fail=$((fail + 1)); else ok_count=$((ok_count + 1)); echo "ok   $1"; fi; }
 
 # dpkg-query format strings go through eval here. An unquoted ${Package} inside a check line is
 # read as a shell variable by the eval rather than by dpkg, so the formats live in functions,
@@ -190,6 +193,8 @@ dpkg -l | awk '$1 ~ /^ii/ && ($2 ~ /^cutefish/ || $2 ~ /^mori/) { print $1, $2, 
 
 if (( fail )); then
   echo "== same-name upgrade check FAILED =="
+  echo "$ok_count passed, $fail failed"
   exit 1
 fi
 echo "== same-name upgrade check passed: $version_before -> $expect on the same package names =="
+echo "$ok_count passed, 0 failed"
