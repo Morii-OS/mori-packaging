@@ -9,6 +9,14 @@ Homepage: https://github.com/Morii-OS/mori-packaging
 
 Package: mori-desktop
 Architecture: all
+# A place to keep a password that outlasts the session: gnome-keyring answers
+# org.freedesktop.secrets on the session bus and libpam-gnome-keyring.so is the module the
+# display manager's already-present `-auth optional pam_gnome_keyring.so` line was written for.
+# The pair belongs in the metapackage rather than only in the image list, so a system installed
+# from 1.3 gains the keyring on its next upgrade instead of going on refusing to remember
+# anything. dpkg accepts a comment at column zero between fields and rejects one inside a field
+# continuation - which is why this note is here and not in the Depends list, where it broke
+# dh_gencontrol on run 52703595791.
 Depends: cutefish-calculator,
          cutefish-calendar,
          cutefish-clock,
@@ -29,11 +37,6 @@ Depends: cutefish-calculator,
          cutefish-text-editor,
          cutefish-toolkit,
          cutefish-video-player,
-         # A place to keep a password that outlasts the session: see the note in
-         # iso/config/package-lists/desktop.list.chroot. The pair belongs in the
-         # metapackage rather than only in the image so a system installed from 1.3 gains
-         # the keyring on its next upgrade instead of going on refusing to remember
-         # anything.
          gnome-keyring,
          libpam-gnome-keyring,
          mori-wallpapers,
@@ -41,14 +44,14 @@ Depends: cutefish-calculator,
          xdg-desktop-portal-cutefish,
          ${misc:Depends}
 Recommends: cutefish-computer-use,
-            # Passwords and Keys: the window that shows which applications hold a
-            # credential, so a keyring is not something only the machine can see.
             seahorse,
             fonts-inter,
             fonts-noto-cjk,
             fonts-noto-color-emoji,
             fonts-noto-core,
             fonts-noto-mono
+# seahorse is the window that shows which applications hold a credential, so a keyring is not
+# something only the machine can see.
 Provides: cutefish-desktop (= ${binary:Version}), ${misc:Provides}
 Breaks: cutefish-desktop (<< 1.0.9)
 Replaces: cutefish-desktop (<< 1.0.9)
