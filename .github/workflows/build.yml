@@ -526,19 +526,27 @@ jobs:
       # below would merge into out/ and out/packages-amd64 would exist only as the empty
       # directory the next step makes for itself. Measured in run 52713234212: every file
       # landed in out/, and the step that indexes them found nothing to index.
+      #
+      # The names are literal amd64 because this job has no matrix: build and webkit fan out
+      # over one architecture and this job joins them, so ${{ matrix.arch }} here expands to
+      # nothing and the job asks for an artifact called "packages-". Measured in run
+      # 52722713607, the first run in which this job reached a download by name: "Unable to
+      # download artifact(s): Artifact not found for name: packages-". The step failed rather
+      # than indexing an empty directory, which is the only reason anyone noticed.
+      # debian/ci/workflow-artifact-names.sh now refuses that shape in a clone.
       - name: Download packages
         if: needs.build.result == 'success'
         uses: actions/download-artifact@v8
         with:
-          name: packages-${{ matrix.arch }}
-          path: out/packages-${{ matrix.arch }}
+          name: packages-amd64
+          path: out/packages-amd64
 
       - name: Download WebKit
         if: needs.webkit.result == 'success'
         uses: actions/download-artifact@v8
         with:
-          name: webkit-${{ matrix.arch }}
-          path: out/webkit-${{ matrix.arch }}
+          name: webkit-amd64
+          path: out/webkit-amd64
 
       - name: Add WebKit
         run: |

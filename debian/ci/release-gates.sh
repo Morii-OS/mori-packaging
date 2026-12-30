@@ -62,6 +62,7 @@ esac
 gates=(
   "secrets|clone|no secret key or credential anywhere in the tree|debian/ci/secret-scan.sh"
   "identity|clone|no build or publish path fetches from or writes to Cutefish infrastructure|debian/ci/identity-scan.sh"
+  "workflow-artifacts|clone|every artifact a workflow uploads or downloads is named with an expression that expands in the job that uses it|debian/ci/workflow-artifact-names.sh"
   "rename-metadata|clone|renamed packages still own the files their .install files name|debian/ci/rename-static-check.sh"
   "control-fields|clone|every relationship field in every control file is something dpkg can parse|debian/ci/control-syntax-check.sh"
   "release-identity|clone|versions, changelogs, release metadata and the AMD64-only architecture rule|debian/ci/check-versions.sh"
@@ -75,7 +76,7 @@ gates=(
   "iso-archive|debs|an installed image finds the archive, the keyring and the updater|debian/ci/test-iso-archive.sh"
   "live-archive|network|the bytes a client actually receives over HTTPS verify, and are retrievable anonymously|debian/ci/archive-live-check.sh"
   "key-custody|signing-host|the recorded fingerprint is the key on every client and on the archive, and revocation is refused|debian/ci/key-custody-check.sh"
-  "migration|container|the file lists a rename moved and the upgrade from the old package names|debian/ci/migration-test.sh"
+  "migration|container|whichever upgrade this release performs: file-list parity plus the old-name upgrade when a rename is pending, or the same-name upgrade from the previous release when none is|debian/ci/migration-test.sh"
   "install|job|the whole index installs clean into a fresh Debian 13, dependency and conflict closure, an unsigned tree refused by the installed updater, and a credential store a session can reach|debian/ci/install-check.sh"
 )
 
@@ -109,8 +110,12 @@ if [[ -n "${RUNNER:-}" ]]; then
 elif command -v docker > /dev/null 2>&1 && docker info > /dev/null 2>&1; then
   have_runner=true
 fi
-# The migration gate needs two archives, not just the tools to run one: the pre-rename
-# package set beside the post-rename one. Nothing can invent the old set from a clone.
+# The migration gate needs two archives, not just the tools to run one: the package set a system
+# is already on beside the one it is being upgraded to. Nothing can invent the first from a clone.
+# Which of the two checks those archives need is decided from the archives themselves, in
+# migration-test.sh: a pending rename means parity plus the old-name upgrade, no pending rename
+# means the same-name upgrade. Either way the gate runs, and a release cannot answer it by
+# leaving the input out.
 have_two_archives=false
 if $have_runner && [[ -n "${MORI_OLD_DEBS:-}" && -d "${MORI_OLD_DEBS:-}" \
    && -n "${MORI_NEW_DEBS:-}" && -d "${MORI_NEW_DEBS:-}" ]]; then
