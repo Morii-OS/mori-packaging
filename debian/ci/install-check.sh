@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 # The container half of the install job in .github/workflows/build.yml. It runs
-# as root inside debian:trixie with the built repository mounted read-only at
-# /repo and this repository at /packaging; SIGNED is how apt is told to trust it
-# and SUITE the suite inside it.
+# as root inside debian:trixie with a repository mounted read-only at /repo and this
+# repository at /packaging; SIGNED is how apt is told to trust it and SUITE the suite
+# inside it.
+#
+# On an ordinary run that tree is the scratch one debian/ci/scratch-repository.sh indexed
+# from the packages the same run built, because the job no longer waits for the signed
+# repository - see the comment on the install job for why waiting for it meant never running.
+# Whether /repo carries an InRelease is read from the tree rather than passed in, so the same
+# script is right on both a nightly scratch index and a signing host's published one.
 #
 # Installing everything the index offers is the point of this job: a package
 # whose dependency Mori does not build fails here rather than on a developer's

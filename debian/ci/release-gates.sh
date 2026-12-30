@@ -75,7 +75,7 @@ gates=(
   "live-archive|network|the bytes a client actually receives over HTTPS verify, and are retrievable anonymously|debian/ci/archive-live-check.sh"
   "key-custody|signing-host|the recorded fingerprint is the key on every client and on the archive, and revocation is refused|debian/ci/key-custody-check.sh"
   "migration|container|the file lists a rename moved and the upgrade from the old package names|debian/ci/migration-test.sh"
-  "install|job|dependency and conflict validation: the whole index installs clean|debian/ci/install-check.sh"
+  "install|job|the whole index installs clean into a fresh Debian 13, dependency and conflict closure, an unsigned tree refused by the installed updater, and a credential store a session can reach|debian/ci/install-check.sh"
 )
 
 say() { printf '%s\n' "$*"; }
@@ -149,7 +149,10 @@ reason() {
     network) say "        could not reach the published archive over HTTPS from here" ;;
     signing-host) say "        needs GNUPGHOME holding the archive secret key, and the recorded revocation certificate" ;;
     container) say "        needs MORI_OLD_DEBS and MORI_NEW_DEBS beside a Debian 13 runner (RUNNER or docker)" ;;
-    job) say "        proven by the install job in .github/workflows/build.yml, which mounts the built repository" ;;
+    # It names the scratch script rather than the signed tree on purpose: the install job has
+    # not needed the signing key since the two were split apart, which is the only reason the
+    # job ever ran on an ordinary push.
+    job) say "        proven by the install job in .github/workflows/build.yml, which indexes this run's packages with debian/ci/scratch-repository.sh and installs them into debian:trixie" ;;
   esac
 }
 
