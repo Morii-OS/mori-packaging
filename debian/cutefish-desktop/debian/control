@@ -29,11 +29,21 @@ Depends: cutefish-calculator,
          cutefish-text-editor,
          cutefish-toolkit,
          cutefish-video-player,
+         # A place to keep a password that outlasts the session: see the note in
+         # iso/config/package-lists/desktop.list.chroot. The pair belongs in the
+         # metapackage rather than only in the image so a system installed from 1.3 gains
+         # the keyring on its next upgrade instead of going on refusing to remember
+         # anything.
+         gnome-keyring,
+         libpam-gnome-keyring,
          mori-wallpapers,
          sound-theme-freedesktop,
          xdg-desktop-portal-cutefish,
          ${misc:Depends}
 Recommends: cutefish-computer-use,
+            # Passwords and Keys: the window that shows which applications hold a
+            # credential, so a keyring is not something only the machine can see.
+            seahorse,
             fonts-inter,
             fonts-noto-cjk,
             fonts-noto-color-emoji,
