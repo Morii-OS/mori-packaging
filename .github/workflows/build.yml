@@ -77,6 +77,13 @@ jobs:
       - name: Check no build or publish path points at Cutefish infrastructure
         run: debian/ci/identity-scan.sh
 
+      # A `#' written inside a Depends continuation is a package name to dpkg, and the build
+      # job is a hundred minutes deep when it finds out: run 52703595791 lost the whole 1.4
+      # package set to five documentation lines in the desktop metapackage. This reads every
+      # relationship field in all 28 control files in seconds.
+      - name: Check every control field parses
+        run: debian/ci/control-syntax-check.sh
+
   # The release security gate, as one job that says what it ran and what it could not.
   #
   # Every requirement Phase 2 names - APT signature verification, checksum and metadata
@@ -514,19 +521,32 @@ jobs:
         with:
           path: packaging
 
+      # Named, not patterned. download-artifact writes what a pattern matched into the
+      # path it was given rather than into a directory per artifact, so the two downloads
+      # below would merge into out/ and out/packages-amd64 would exist only as the empty
+      # directory the next step makes for itself. Measured in run 52713234212: every file
+      # landed in out/, and the step that indexes them found nothing to index.
+      #
+      # The names are literal amd64 because this job has no matrix: build and webkit fan out
+      # over one architecture and this job joins them, so ${{ matrix.arch }} here expands to
+      # nothing and the job asks for an artifact called "packages-". Measured in run
+      # 52722713607, the first run in which this job reached a download by name: "Unable to
+      # download artifact(s): Artifact not found for name: packages-". The step failed rather
+      # than indexing an empty directory, which is the only reason anyone noticed.
+      # debian/ci/workflow-artifact-names.sh now refuses that shape in a clone.
       - name: Download packages
         if: needs.build.result == 'success'
         uses: actions/download-artifact@v8
         with:
-          pattern: packages-*
-          path: out
+          name: packages-amd64
+          path: out/packages-amd64
 
       - name: Download WebKit
         if: needs.webkit.result == 'success'
         uses: actions/download-artifact@v8
         with:
-          pattern: webkit-*
-          path: out
+          name: webkit-amd64
+          path: out/webkit-amd64
 
       - name: Add WebKit
         run: |
@@ -572,6 +592,12 @@ jobs:
           for arch in amd64; do
             if compgen -G "out/packages-$arch/*.changes" > /dev/null; then
               inputs+=("out/packages-$arch")
+            elif [[ "${{ needs.build.result }}" == "success" ]]; then
+              # An archive published without the packages this run built would be signed,
+              # served, and wrong. Say so here rather than let publish.sh index an empty tree.
+              echo "Error: the build succeeded but out/packages-$arch holds no .changes." >&2
+              ls -1 out >&2 || true
+              exit 1
             fi
           done
 
@@ -638,12 +664,29 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # A clean system on each architecture installs the desktop from the new
-  # repository, checking its signature too, before anything is published.
+  # A clean Debian 13 installs the whole index before anything is published.
+  #
+  # It used to wait for the repository job, and the repository job needs the signing
+  # secret - which Mori deliberately does not keep in CI (docs/APT-KEY-CUSTODY.md, and both
+  # the 1.2.0 and 1.3.0 release notes say why). The consequence was invisible until it
+  # mattered: on every push and every nightly the install job was *skipped*, so the only run
+  # that ever proved the index installs was a job a person with the key chose to start.
+  # Dependency closure, a package that owns no files, and a desktop that forgets every
+  # password it was told to save were untested on ordinary runs.
+  #
+  # So the job indexes what this run built into a scratch tree of its own. That is not
+  # signing being skipped - nothing here can reach a bucket, the repository job still goes
+  # red without a key because a run that could publish must sign, and publish still needs a
+  # dispatch with the box ticked. And the signature check is not weakened: the scratch tree
+  # is unsigned, so install-check.sh takes its unsigned branch and asserts out loud that the
+  # installed mori-update *refuses* it.
   install:
     name: Install ${{ matrix.arch }}
-    needs: repository
-    if: ${{ !cancelled() && needs.repository.result == 'success' }}
+    needs: [changes, build, webkit]
+    if: >-
+      !cancelled()
+      && needs.changes.outputs.changed == 'true'
+      && needs.build.result == 'success'
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
@@ -659,14 +702,46 @@ jobs:
         with:
           path: packaging
 
-      - name: Download repository
+      # Named for the same reason as in the repository job: a pattern writes into the path
+      # it is given, and the two would land on top of each other.
+      - name: Download packages
         uses: actions/download-artifact@v8
         with:
-          name: mori-debian-13
-          path: repo
+          name: packages-${{ matrix.arch }}
+          path: out/packages-${{ matrix.arch }}
+
+      - name: Download WebKit
+        if: needs.webkit.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: webkit-${{ matrix.arch }}
+          path: out/webkit-${{ matrix.arch }}
+
+      - name: Add WebKit
+        run: |
+          mkdir -p "out/packages-${{ matrix.arch }}"
+          if [[ -d "out/webkit-${{ matrix.arch }}" ]]; then
+            cp "out/webkit-${{ matrix.arch }}"/* "out/packages-${{ matrix.arch }}/"
+          else
+            echo "webkit-${{ matrix.arch }} was not built this run; the scratch pool indexes what was"
+          fi
+
+      - name: Index a scratch repository
+        run: |
+          mkdir -p repo
+          docker run --rm \
+            -v "$PWD:/work" \
+            -w /work \
+            -e SUITE \
+            -e DEBIAN_FRONTEND=noninteractive \
+            debian:trixie \
+            bash -euo pipefail /work/packaging/debian/ci/scratch-repository.sh
 
       - name: Install
         run: |
+          # Read from the tree rather than assume it: a signing host running this against a
+          # published repository gets apt's own signature check, and an ordinary run indexes a
+          # scratch tree that has no signature to check.
           signed=trusted=yes
           if [[ -f "repo/dists/$SUITE/InRelease" ]]; then
             signed=signed-by=/repo/mori.asc
@@ -682,11 +757,15 @@ jobs:
 
   publish:
     name: Publish
-    needs: install
+    # Both of these, deliberately. The install job stopped depending on the signed repository so
+    # that it would run at all; that must not be read as the archive no longer needing one. Publish
+    # takes its tree from the repository job's artifact, so the repository job has to have produced
+    # it - and install has to have shown the packages actually fit together on a clean system.
+    needs: [repository, install]
     # No run that nobody asked for touches the archive: not a push, not the
     # nightly schedule, not even one where every secret is configured. Packages
     # and ISOs are published by a dispatch with the publish box ticked.
-    if: ${{ !cancelled() && needs.install.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.publish }}
+    if: ${{ !cancelled() && needs.repository.result == 'success' && needs.install.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.publish }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read

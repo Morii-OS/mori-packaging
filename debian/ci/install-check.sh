@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 # The container half of the install job in .github/workflows/build.yml. It runs
-# as root inside debian:trixie with the built repository mounted read-only at
-# /repo and this repository at /packaging; SIGNED is how apt is told to trust it
-# and SUITE the suite inside it.
+# as root inside debian:trixie with a repository mounted read-only at /repo and this
+# repository at /packaging; SIGNED is how apt is told to trust it and SUITE the suite
+# inside it.
+#
+# On an ordinary run that tree is the scratch one debian/ci/scratch-repository.sh indexed
+# from the packages the same run built, because the job no longer waits for the signed
+# repository - see the comment on the install job for why waiting for it meant never running.
+# Whether /repo carries an InRelease is read from the tree rather than passed in, so the same
+# script is right on both a nightly scratch index and a signing host's published one.
 #
 # Installing everything the index offers is the point of this job: a package
 # whose dependency Mori does not build fails here rather than on a developer's
@@ -160,3 +166,65 @@ else
   echo "  ok  the installed updater refuses the unsigned archive:"
   printf '%s\n' "$verify_out" | sed -n '1,6p'
 fi
+
+# A desktop that offers to remember a password has to have somewhere to put it.
+#
+# Mori 1.3 shipped no Secret Service provider at all. Nothing owned org.freedesktop.secrets and
+# no activation file could start one, so a Wi-Fi key or a git credential that an application had
+# just been told to save was written to a name with nobody behind it and was gone at the next
+# connect - and the shell could not tell an empty keyring apart from no keyring, so it never said
+# so either. The display manager's PAM stack had already been written to unlock the login
+# collection with the password the user just typed, but as "-auth optional pam_gnome_keyring.so":
+# the leading dash means "stay quiet when the module is not installed", which is why a fresh
+# 1.3 install never once asked for a keyring password. There was no keyring to ask about.
+#
+# The fix is two Depends lines. A Depends is exactly the kind of line a rename or a tidy-up loses
+# with nothing failing - the image still boots - so it is checked here, on the system the archive
+# actually built, rather than in a review comment.
+echo "==> the credential store"
+for project in mori-desktop cutefish-framework; do
+  if ! sed -n "/^Package: $project\$/,/^\$/p" "$index" | grep -q '^Depends: '; then
+    echo "$project is not in the index this archive publishes, so nothing pulls a keyring in." >&2
+    exit 1
+  fi
+  depends="$(sed -n "/^Package: $project\$/,/^\$/p" "$index" | sed -n 's/^Depends: //p')"
+  for name in gnome-keyring libpam-gnome-keyring; do
+    if ! grep -q "\b$name\b" <<<"$depends"; then
+      echo "$project no longer depends on $name: $depends" >&2
+      exit 1
+    fi
+  done
+  echo "  ok  $project depends on the provider and the PAM module"
+done
+
+# Not the dependency alone: the files the dependency is supposed to put on disk. A package
+# pulled in but configured by a half-installed hook is the same desktop with a greener log.
+for file in /usr/share/dbus-1/services/org.freedesktop.secrets.service \
+            /usr/bin/gnome-keyring-daemon; do
+  if [[ ! -s $file ]]; then
+    echo "$file is not on the installed system, so nothing answers org.freedesktop.secrets." >&2
+    exit 1
+  fi
+done
+echo "  ok  a Secret Service provider is installed and activatable"
+
+# The stack names the module, so the module has to be there. This is the line whose absence 1.3
+# hid behind a leading dash.
+pam_named=false
+for stack in /etc/pam.d/cutefish-dm /etc/pam.d/cutefish-dm-greeter; do
+  [[ -f $stack ]] || continue
+  if grep -q 'pam_gnome_keyring\.so' "$stack"; then
+    pam_named=true
+    if [[ ! -f /lib/security/pam_gnome_keyring.so && ! -f /usr/lib/x86_64-linux-gnu/security/pam_gnome_keyring.so ]]; then
+      echo "$stack asks PAM to unlock a keyring that this system does not have; the leading dash" \
+           "in that file makes the whole line do nothing, which is the 1.3 defect." >&2
+      exit 1
+    fi
+  fi
+done
+if [[ $pam_named != true ]]; then
+  echo "Neither PAM stack unlocks the login keyring; a saved credential now needs a second" \
+       "password the user never chose." >&2
+  exit 1
+fi
+echo "  ok  login unlocks the keyring with the password the user already typed"

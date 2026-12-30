@@ -1014,6 +1014,10 @@ class Meta:
     source = Source()
     signer = 'DEADBEEF'
     packages_sha = 'A' * 64
+    # apply checks the channel the index names against the one this machine follows, so a
+    # stand-in index has to say what it is: an empty here means "names nothing", which is
+    # the state that cannot contradict a channel.
+    release_info = {}
 
 
 ROW = {'package': 'mori-lab', 'version': '2', 'installed': '1', 'size': 100,
@@ -1116,6 +1120,10 @@ class Meta:
     source = Source()
     signer = 'DEADBEEF'
     packages_sha = 'A' * 64
+    # apply checks the channel the index names against the one this machine follows, so a
+    # stand-in index has to say what it is: an empty here means "names nothing", which is
+    # the state that cannot contradict a channel.
+    release_info = {}
 
 
 ROW = {'package': 'mori-lab', 'version': '2', 'installed': '1', 'size': 100,
@@ -1173,6 +1181,399 @@ record = [json.loads(line) for line in open(config['history'])][-1]
 assert record['status'] == 'failed', record
 assert record['failed_broken'] == ['mori-lab'], record
 PYTHON
+
+say "== step 19: the channel is a rule, not a label =="
+# Mori publishes three channels and a machine follows one of them. Until now the channel was
+# read out of the signed index and printed: nothing connected it to the suite the machine was
+# configured to read, so a nightly index served to a stable machine was simply called nightly
+# on the screen and installed. These are the rules that connect them, run against the program
+# as a module so a wrong answer is a name and not an exit code.
+python3 - "$program" <<'PYTHON' && ok "the channel rules hold" \
+  || bad "the channel rules do not hold"
+import importlib.machinery, importlib.util, io, json, os, sys, types
+
+loader = importlib.machinery.SourceFileLoader('m', sys.argv[1])
+spec = importlib.util.spec_from_loader('m', loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+
+# Every suite Mori publishes names exactly one channel and every channel names one suite,
+# or the check that compares them compares nothing.
+for channel in ('nightly', 'prerelease', 'stable'):
+    suite = module.CHANNELS[channel]
+    assert module.channel_of_suite(suite) == channel, (channel, suite)
+    assert module.suite_of_channel(channel) == suite, (channel, suite)
+assert module.channel_of_suite('trixie') == '', 'a suite Mori does not use names a channel'
+assert module.channel_of_suite('') == ''
+assert set(module.CHANNEL_ORDER) == set(module.CHANNELS), 'a channel with no suite'
+
+# dpkg's ordering is what the version shape is chosen for, and the claim is only worth
+# making if dpkg actually orders it that way. Where dpkg is absent this says nothing rather
+# than asserting a rule the test cannot check.
+if os.system('command -v dpkg >/dev/null 2>&1') == 0:
+    def older(left, right):
+        return os.system("dpkg --compare-versions '%s' lt '%s'" % (left, right)) == 0
+    assert older('1.4.0~rc1', '1.4.0'), 'a ~ candidate does not sort below its release'
+    assert older('1.4.0~rc1', '1.4.0~rc2'), 'candidates do not sort among themselves'
+    assert not older('1.4.0-rc1', '1.4.0'), \
+        'the dash spelling would be superseded by its own release, which is the trap'
+
+assert module.version_kind('1.4.0~rc1') == 'prerelease'
+assert module.version_kind('1.4.0') == 'release'
+
+# A nightly git snapshot is not a prerelease. It carries no `~rc`/`~pre`/`~beta`/`~alpha`
+# marker, so the shape rule says 'release', and that is right: nothing about a snapshot
+# promises a following version, so there is nothing to contradict on the nightly channel.
+assert module.version_kind('1.0~git20261226.e67e0f0-1') == 'release'
+assert module.channel_refusal('nightly', '1.0~git20261226.e67e0f0-1') == ''
+assert module.channel_refusal('stable', '1.4.0~rc1'), 'a candidate on stable is accepted'
+assert module.channel_refusal('prerelease', '1.4.0'), 'a final release on prerelease is accepted'
+assert module.channel_refusal('nightly', '1.4.0~rc1') == ''
+assert module.channel_refusal('nightly', '1.4.0') == ''
+assert module.channel_refusal('stable', '1.4.0') == ''
+assert module.channel_refusal('prerelease', '1.4.0~rc2') == ''
+
+# The config: derived from the suite, and refused when it contradicts it.
+assert module.Config(None, {'suite': 'trixie-stable'})['channel'] == 'stable'
+assert module.Config(None, {'suite': 'trixie-nightly'})['channel'] == 'nightly'
+assert module.Config(None, {'suite': 'trixie'})['channel'] == '', \
+    'a suite outside the channels invented one'
+assert module.Config(None, {'suite': 'trixie-prerelease',
+                           'channel': 'prerelease'})['channel'] == 'prerelease'
+for bad_pair in ({'suite': 'trixie-nightly', 'channel': 'stable'},
+                 {'suite': 'trixie-stable', 'channel': 'nightly'},
+                 {'suite': 'trixie', 'channel': 'stable'},
+                 {'suite': 'trixie-nightly', 'channel': 'weekly'}):
+    try:
+        module.Config(None, dict(bad_pair))
+    except module.Failure as error:
+        assert 'channel' in str(error), error
+    else:
+        raise AssertionError('a config that contradicts itself was accepted: %s' % bad_pair)
+
+# A status file is what the desktop reads, so the channel has to be in it and the refusal
+# has to arrive as a blocked status with a sentence that says which two names disagreed.
+class Source:
+    url = 'file:///repo'
+    suite = 'trixie-stable'
+
+
+class Meta:
+    source = Source()
+    signer = 'DEADBEEF'
+    packages_sha = 'A' * 64
+    release_info = {}
+
+
+def status_for(release_info, config_values):
+    meta = Meta()
+    meta.release_info = release_info
+    row = {'package': 'mori-lab', 'version': '2', 'installed': '1', 'size': 100,
+           'sha256': 'A' * 64, 'summary': 'fixture', 'security': False,
+           'security_note': '', 'architecture': 'amd64',
+           'filename': 'pool/main/m/mori-lab/mori-lab_2_amd64.deb'}
+    module.plan_upgrade = lambda config, sources=None: (meta, [dict(row)], {'mori-lab': '1'}, [])
+    module.behind_set = lambda metadata, have: []
+    module.broken_packages = lambda config: []
+    module.read_name = lambda path: ''
+    module.read_expiry = lambda path: ''
+    module.sources_from = lambda path, config: [meta.source]
+    config = module.Config(None, dict(config_values))
+    return module.status_payload(config), config
+
+
+NIGHTLY = {'Mori-Version': '1.2.0', 'Mori-Channel': 'nightly'}
+payload, _ = status_for(NIGHTLY, {'suite': 'trixie-nightly'})
+assert payload['channel'] == 'nightly', payload['channel']
+assert payload['status'] == 'available', (payload['status'], payload['notes'])
+assert not any('channel' in note for note in payload['notes']), payload['notes']
+
+payload, _ = status_for({'Mori-Version': '1.2.0', 'Mori-Channel': 'stable'},
+                        {'suite': 'trixie-nightly'})
+assert payload['status'] == 'blocked', payload
+assert any('follows the nightly channel' in note and 'publishes stable' in note
+           for note in payload['notes']), payload['notes']
+
+payload, _ = status_for({'Mori-Version': '1.4.0~rc1', 'Mori-Channel': 'stable'},
+                        {'suite': 'trixie-stable'})
+assert payload['status'] == 'blocked', payload
+assert any('pre-release' in note for note in payload['notes']), payload['notes']
+
+# An index that says nothing about its channel is the shipped archive of 1.2 and 1.3: it
+# still updates, and the machine says it cannot confirm rather than claiming a match.
+payload, _ = status_for({'Mori-Version': '1.2.0'}, {'suite': 'trixie-nightly'})
+assert payload['status'] == 'available', payload
+assert any('names no channel' in note for note in payload['notes']), payload['notes']
+assert not any('cannot confirm' in note and payload['status'] == 'blocked'
+               for note in payload['notes'])
+
+# And a machine on a suite Mori publishes no channel for is not silently told it is on one.
+payload, _ = status_for({}, {'suite': 'trixie'})
+assert payload['channel'] == '', payload['channel']
+assert payload['status'] == 'available', payload['notes']
+PYTHON
+
+say "== step 19b: the channel reaches a person, and stops an install =="
+# Through the command line, against the archive this suite published: what `channels' says
+# about the machine, and what an index whose signature is valid but whose channel is the
+# wrong one for the suite it lives in is answered with.
+expect_run 0 "channels prints the channel this machine follows" "${args[@]}" channels
+printf '%s\n' "$last_output"
+expect_says "named nightly, because the fixture publishes to trixie-nightly" '^this machine +nightly'
+expect_says "and lists the other two channels" 'prerelease'
+expect_says "with the suite each one publishes to" 'trixie-stable'
+expect_run 0 "a suite outside the channels is said as none rather than guessed" \
+  bash -c "${args[*]} --set suite=trixie channels | grep -q 'no channel'"
+
+# The mislabelled archive. Re-stamping a published index and signing it again is exactly what
+# debian/publish.sh now refuses to do, and it is also the only state in which this check can
+# fire on a real machine - an archive published before the rule existed, or one published
+# from a tree that did not carry it. The signature is Mori's and still verifies; what the
+# index calls itself is not the channel of the suite it sits in, and the machine has to stop
+# rather than install an index that describes itself as something else.
+cp -a "$scratch/repo" "$scratch/repo-mischannel"
+python3 - "$scratch/repo-mischannel/dists/$suite/Release" <<'PYTHON'
+import sys
+path = sys.argv[1]
+lines = open(path).read().splitlines()
+assert any(line == 'Mori-Channel: nightly' for line in lines), lines
+open(path, 'w').write('\n'.join(
+    'Mori-Channel: stable' if line == 'Mori-Channel: nightly' else line
+    for line in lines) + '\n')
+PYTHON
+gpg --batch --yes --clearsign --output "$scratch/InRelease-mischannel" \
+    "$scratch/repo-mischannel/dists/$suite/Release"
+mv "$scratch/InRelease-mischannel" "$scratch/repo-mischannel/dists/$suite/InRelease"
+if gpg --batch --verify "$scratch/repo-mischannel/dists/$suite/InRelease" \
+      >"$scratch/verify-mischannel.log" 2>&1; then
+  ok "the re-stamped index still carries a valid Mori signature, so this is not a trust test"
+else
+  bad "the re-stamped index is not a valid signature: $(head -c 200 "$scratch/verify-mischannel.log")"
+fi
+cat > "$root/etc/apt/sources.list.d/mori-mischannel.sources" <<EOF
+Types: deb
+URIs: file://$scratch/repo-mischannel
+Suites: $suite
+Components: main
+Architectures: amd64
+Signed-By: $root/usr/share/keyrings/mori-os-archive-keyring.gpg
+EOF
+mischannel_args=("${args[@]}"
+                 --set "sources=$root/etc/apt/sources.list.d/mori-mischannel.sources")
+expect_run 2 "a signed nightly index that calls itself stable is refused" \
+  "${mischannel_args[@]}" check
+expect_says "the refusal says which channel this machine follows" 'follows the nightly channel'
+expect_says "and which channel the archive says it is" 'publishes stable'
+expect_run 2 "and the same refusal reaches the status the desktop reads" \
+  "${mischannel_args[@]}" check --json
+if python3 -c '
+import json, sys
+payload = json.loads(sys.argv[1])
+assert payload["status"] == "blocked", payload["status"]
+assert payload["channel"] == "nightly", payload["channel"]
+assert payload["release"]["channel"] == "stable", payload["release"]
+assert any("follows the nightly channel" in note for note in payload["notes"]), payload["notes"]
+' "$last_output"; then
+  ok "the JSON says blocked, names both channels and carries the reason"
+else
+  bad "the blocked channel was not reported through the JSON: $(head -c 300 <<<"$last_output")"
+fi
+
+# The same refusal has to stop the command that changes the system, not only the status a
+# desktop reads. `apply --yes' is what a timer, the Settings page and a person at a terminal
+# all run; a channel check that only reported would block the page and install anyway. apt
+# is still not run - this suite installs nothing and must not touch the machine's real lists,
+# and the CLI apply would ask the host's apt about a package only this fixture has - so the
+# program is loaded as a module with apt's own commands intercepted and everything else
+# (gpg, dpkg) left real, so the refusal is reached through the same verified index.
+python3 - "$program" "$root" <<'PYTHON' && ok "apply refuses a mismatched channel, before touching apt" \
+  || bad "apply did not refuse a mismatched channel before touching apt"
+import importlib.machinery, importlib.util, os, sys, types
+
+loader = importlib.machinery.SourceFileLoader('m', sys.argv[1])
+spec = importlib.util.spec_from_loader('m', loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+root = sys.argv[2]
+
+real_run = module.run
+apt_calls = []
+
+
+class Done:
+    def __init__(self, out='', code=0):
+        self.stdout, self.stderr, self.returncode = out, '', code
+
+
+def watched(argv, env=None):
+    # Any apt invocation is recorded and answered as though apt had done nothing, so the
+    # test fails on the call rather than by changing the machine.
+    if argv and os.path.basename(argv[0]) in ('apt', 'apt-get', 'apt-cache'):
+        apt_calls.append(list(argv))
+        return Done()
+    return real_run(argv, env)
+
+
+module.run = watched
+config = module.Config(None, {
+    'sources': os.path.join(root, 'etc/apt/sources.list.d/mori-mischannel.sources'),
+    'keyring': os.path.join(root, 'usr/share/keyrings/mori-os-archive-keyring.gpg'),
+    'fingerprint_file': os.path.join(root, 'usr/share/mori/archive/fingerprint'),
+    'subkey_fingerprint_file': os.path.join(root, 'usr/share/mori/archive/subkey-fingerprint'),
+    'keyid_file': os.path.join(root, 'usr/share/mori/archive/keyid'),
+    'subkey_id_file': os.path.join(root, 'usr/share/mori/archive/subkey-id'),
+    'expires_file': os.path.join(root, 'usr/share/mori/archive/expires'),
+    'admindir': os.path.join(root, 'var/lib/dpkg'),
+    'state_dir': os.path.join(root, 'var/lib/mori-update'),
+    'history': os.path.join(root, 'var/lib/mori-update/history.jsonl'),
+    'status_file': os.path.join(root, 'var/lib/mori-update/status.json'),
+    'retain_dir': os.path.join(root, 'var/lib/mori-update/retain'),
+    'lock': os.path.join(root, 'run/lock/mori-update.lock'),
+})
+assert config['channel'] == 'nightly', config['channel']
+try:
+    module.command_apply(config, types.SimpleNamespace(yes=True, only=None, full=False))
+except module.Blocked as error:
+    assert 'follows the nightly channel' in str(error), error
+    assert 'publishes stable' in str(error), error
+    assert 'Nothing was downloaded or installed' in str(error), error
+else:
+    raise AssertionError('apply installed from an index naming another channel')
+assert not apt_calls, apt_calls
+
+
+class Index:
+    """A verified index, as far as the channel rule can see it."""
+    class source:
+        url = 'file:///repo'
+
+    def __init__(self, channel, version):
+        self.release_info = {'Mori-Channel': channel, 'Mori-Version': version}
+
+
+# The rule is two-sided, and a one-sided test would pass on a guard that refused everything.
+assert module.channel_conflict(config, Index('nightly', '1.4.0')) == '', \
+    'the channel this machine follows was refused'
+assert module.channel_conflict(config, Index('nightly', '1.4.0~rc1')) == '', \
+    'nightly carries every shape of version, which is the point of it'
+assert 'publishes stable' in module.channel_conflict(config, Index('stable', '1.4.0')), \
+    'a nightly machine reading a stable index passed the rule'
+assert 'Publish it on prerelease' not in module.channel_conflict(config,
+                                                        Index('nightly', '1.4.0~rc1')), \
+    'nightly was told a candidate belongs somewhere else'
+
+# A prerelease machine is the other half of the rule: it must take a candidate and refuse a
+# final release, which is the publish that would leave every candidate machine stranded on a
+# version nothing supersedes.
+candidate = config.as_dict()
+candidate['channel'] = 'prerelease'
+assert module.channel_conflict(candidate, Index('prerelease', '1.4.0~rc2')) == '', \
+    'a candidate on the prerelease channel was refused'
+assert 'no pre-release marker' in module.channel_conflict(candidate,
+                                                           Index('prerelease', '1.4.0')), \
+    'a final release on prerelease passed the rule'
+assert module.channel_conflict(config, Index('', '')) == '', \
+    'an index naming no channel contradicted nothing, which it cannot'
+PYTHON
+
+say "== step 20: there has to be room for what an update writes =="
+# An update writes the download, a second copy kept for rollback, and the unpacked files, and
+# on a Mori system all three want the same free space. A disk that runs out during dpkg's run
+# leaves a package half-configured, which is the one failure this program cannot walk back - so
+# the room is asked for before the first byte, and a status page says so before anyone presses
+# a button. These are the rules, against the real filesystems of this machine.
+python3 - "$program" "$root" <<'PYTHON' && ok "the room an update needs is measured, not assumed" \
+  || bad "the free-space rule did not hold"
+import importlib.machinery, importlib.util, os, sys, types
+
+loader = importlib.machinery.SourceFileLoader('m', sys.argv[1])
+spec = importlib.util.spec_from_loader('m', loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+root = sys.argv[2]
+
+# The filesystem under the scratch tree has real free space, so this is not a fixture asserting
+# against itself.
+room = module.filesystem_room(root)
+assert room is not None, 'statvfs could not be read for %s' % root
+key, free = room
+assert free > 0, free
+
+# A path that does not exist yet is measured on its nearest existing parent, which is the state
+# a first run is actually in: apt has not created its download directory and nothing has been
+# retained yet.
+missing = os.path.join(root, 'no-such-directory', 'nor-this-one')
+assert module.filesystem_room(missing) == room, (module.filesystem_room(missing), room)
+
+
+def config_for(cache, retain):
+    return {'cache_archives': cache, 'retain_dir': retain, 'suite': 'trixie-nightly'}
+
+
+# Two rows of the same size: the download and the retained copy are both real writes.
+rows = [{'size': 10 << 20, 'installed_size': 40 << 20},
+        {'size': 5 << 20, 'installed_size': 8 << 20}]
+config = config_for(os.path.join(root, 'var/cache/apt/archives'),
+                    os.path.join(root, 'var/lib/mori-update/retain'))
+
+# Roomy: nothing to say.
+refusal, notes = module.space_check(config, rows)
+assert refusal == '', refusal
+assert notes == [], notes
+assert module.space_check(config, [])[0] == '', 'an empty set was refused'
+
+# A set no filesystem holds: the refusal has to name the space it wanted and the space there is.
+huge = [{'size': 4 << 40, 'installed_size': 4 << 40}]
+refusal, notes = module.space_check(config, huge)
+assert 'not enough free space' in refusal, refusal
+assert 'needs ' in refusal and 'is free' in refusal, refusal
+assert 'Nothing was downloaded or installed' in refusal, refusal
+assert '--only' in refusal, 'the refusal offered no way round it'
+
+# And the arithmetic is per filesystem, not per directory: two writes onto one filesystem are
+# one bill, which is why a check of each directory alone would pass while the pair did not fit.
+free_now = module.filesystem_room(root)[1]
+tight = [{'size': (free_now - module.SPACE_MARGIN) // 2, 'installed_size': 0}]
+refusal, _ = module.space_check(config, tight)
+assert refusal == '', 'a set that fits was refused: %s' % refusal
+twice = [{'size': (free_now - module.SPACE_MARGIN) // 2 + 1, 'installed_size': 0}]
+refusal, _ = module.space_check(config, twice)
+assert 'not enough free space' in refusal, \
+    'the download and its retained copy were counted once each on one filesystem'
+
+# A filesystem that cannot be read is said, not silently passed - and it does not stop an
+# update on its own, because the machine's real blocker is the write that fails.
+def blind(path):
+    return None
+
+
+real_room = module.filesystem_room
+module.filesystem_room = blind
+try:
+    refusal, notes = module.space_check(config, rows)
+    assert refusal == '', 'an unreadable filesystem refused an update by itself: %s' % refusal
+    assert notes and 'could not be read' in notes[0], notes
+finally:
+    module.filesystem_room = real_room
+assert module.filesystem_room is real_room
+
+# The two numbers come from the index, so a package whose Installed-Size is missing is counted as
+# zero unpacked rather than crashing a status run - and the download still counts.
+partial = [{'size': 10 << 20}]
+refusal, notes = module.space_check(config, partial)
+assert refusal == '', refusal
+PYTHON
+expect_run 0 "a status run on this machine reports room, not a refusal" \
+  "${args[@]}" check --json
+if python3 -c '
+import json, sys
+payload = json.loads(sys.argv[1])
+assert payload["status"] != "blocked", payload["notes"]
+' "$last_output"; then
+  ok "the honest archive still reads as an update, so the check is not a blanket refusal"
+else
+  bad "the free-space check blocked a set that fits: $(head -c 300 <<<"$last_output")"
+fi
 
 say
 say "mori-update: $passed passed, $failed failed"

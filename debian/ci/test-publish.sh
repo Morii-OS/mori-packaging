@@ -562,7 +562,7 @@ cat > "$prose" <<EOF
 suite: $suite
 version: 9.9.9
 name: Mori OS 9.9.9 Prose
-channel: validation
+channel: nightly
 notes: https://github.com/Morii-OS/mori-os/releases/tag/morios-9.9.9
 date: 2026-12-29
 intro: The release that describes itself.
@@ -633,7 +633,7 @@ done
 # A release-info staged for another suite stamps no identity at all, and that includes the
 # prose: a line written for trixie-stable must not be attached to the archive beside it.
 other_release_info "$scratch/other-suite" "feature: A line that belongs to another suite"
-sed -i "s/^suite: $suite\$/suite: trixie-stable/" "$scratch/other-suite"
+sed -i "s|^suite: .*|suite: trixie-stable|" "$scratch/other-suite"
 expect_ok "a release-info for another suite still publishes" \
   bash "$publish" --release-info "$scratch/other-suite" "$suite" "$scratch/repo-elsewhere" "$scratch/out-1"
 stamped="$(grep -c '^Mori-' "$scratch/repo-elsewhere/dists/$suite/Release" || true)"
@@ -642,6 +642,50 @@ if [[ "$stamped" != 0 ]]; then
 else
   ok "an identity staged for another suite stamps neither its version nor its prose"
 fi
+
+# A channel is a suite said twice, and the publish is the last moment where both halves are
+# still editable. An index that names a channel other than its suite's is not a cosmetic
+# problem: mori-update compares them and refuses, so the mistake here is an archive every
+# machine on that suite declines to install. Each refusal is checked twice, once for the exit
+# status and once for the InRelease being absent, because a publish that complains and signs
+# anyway is the worst of the three outcomes.
+for wrong in "channel: stable suite: $suite" "channel: weekly suite: $suite"; do
+  key="${wrong%% *}"
+  bad_value="${wrong#channel: }"
+  bad_value="${bad_value%% suite:*}"
+  other_release_info "$scratch/bad-$key" "channel: $bad_value"
+  expect_fail "channel $bad_value published to $suite is refused" "channel" \
+    bash "$publish" --release-info "$scratch/bad-$key" "$suite" \
+                    "$scratch/repo-bad-$key" "$scratch/out-1"
+  if [[ -e "$scratch/repo-bad-$key/dists/$suite/InRelease" ]]; then
+    bad "channel $bad_value: the refused publish still left an InRelease to be served"
+  else
+    ok "channel $bad_value: nothing was signed, so nothing was published"
+  fi
+done
+
+# The version has to be the shape the channel carries, because dpkg's ordering is what makes a
+# candidate superseded by its release rather than left behind by it.
+other_release_info "$scratch/rc-on-stable" "channel: stable"
+sed -i "s|^suite: .*|suite: trixie-stable|" "$scratch/rc-on-stable"
+sed -i "s/^version: .*\$/version: 9.9.9~rc1/" "$scratch/rc-on-stable"
+expect_fail "a pre-release version is refused on the stable channel" "pre-release" \
+  bash "$publish" --release-info "$scratch/rc-on-stable" trixie-stable \
+                  "$scratch/repo-rc-stable" "$scratch/out-1"
+other_release_info "$scratch/plain-on-prerelease" "channel: prerelease"
+sed -i "s|^suite: .*|suite: trixie-prerelease|" "$scratch/plain-on-prerelease"
+sed -i "s/^version: .*\$/version: 9.9.9/" "$scratch/plain-on-prerelease"
+expect_fail "a final version is refused on the prerelease channel" "pre-release" \
+  bash "$publish" --release-info "$scratch/plain-on-prerelease" trixie-prerelease \
+                  "$scratch/repo-plain-pre" "$scratch/out-1"
+other_release_info "$scratch/rc-on-prerelease" "channel: prerelease"
+sed -i "s|^suite: .*|suite: trixie-prerelease|" "$scratch/rc-on-prerelease"
+sed -i "s/^version: .*\$/version: 9.9.9~rc1/" "$scratch/rc-on-prerelease"
+expect_ok "a ~ candidate is the right shape for the prerelease channel" \
+  bash "$publish" --release-info "$scratch/rc-on-prerelease" trixie-prerelease \
+                  "$scratch/repo-rc-pre" "$scratch/out-1"
+expect_ok "and the channel reaches the index it is signed into" \
+  grep -Fxq "Mori-Channel: prerelease" "$scratch/repo-rc-pre/dists/trixie-prerelease/Release"
 
 # The file a release really publishes from, not a fixture written above. debian/release-info is
 # the only place the release identity and its prose live, and the prose is what an installed

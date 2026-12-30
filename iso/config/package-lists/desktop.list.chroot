@@ -87,6 +87,19 @@ rtkit
 # Authorization
 pkexec
 
+# Credentials. An application that offers to remember a password writes it to
+# org.freedesktop.secrets on the session bus; with nothing answering that name the
+# request fails and the password is simply not kept, so the same question comes back at
+# every start and every reboot. gnome-keyring answers it, keeps the items in
+# ~/.local/share/keyrings encrypted with a password of the user's own, and ships the D-Bus
+# activation file that starts the daemon the first time anything asks. libpam-gnome-keyring
+# is the other half: the display manager's PAM stack names it (see
+# cutefish-display-manager's data/cutefish-dm.pam), which is what unlocks that keyring with
+# the login password the user has just typed instead of asking for a second password nobody
+# chose. Without the module the PAM line is a silent no-op and the keyring stays locked.
+gnome-keyring
+libpam-gnome-keyring
+
 # Software Update
 packagekit
 

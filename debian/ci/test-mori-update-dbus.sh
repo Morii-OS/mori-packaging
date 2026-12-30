@@ -54,6 +54,32 @@ fi
 [[ -x $service ]] || { echo "no service to start: $service" >&2; exit 1; }
 [[ -r $client && -r $authority ]] || { echo "missing client or fake authority" >&2; exit 1; }
 
+# The fake declares polkit's published interface rather than the one the service happens to
+# send. That is the whole reason the polkit scenarios can fail: Mori 1.3 shipped a fake that
+# matched the caller, so CI agreed with itself while every installed system was refused. The
+# five arguments are checked here by name so the fake cannot quietly shrink again.
+if ! python3 - "$authority" <<'PYCHK'
+import sys
+
+text = open(sys.argv[1], encoding='utf-8').read()
+if 'def CheckAuthorization' not in text:
+    sys.exit('the fake authority publishes no CheckAuthorization')
+head = text.split('def CheckAuthorization', 1)[1].split('->', 1)[0]
+for name, hint in (('subject', 'Tuple[Str, Dict[Str, Variant]]'),
+                   ('action_id', 'action_id: Str'),
+                   ('details', 'Dict[Str, Str]'),
+                   ('flags', 'UInt32'),
+                   ('cancellation_id', 'Str')):
+    if hint not in head:
+        sys.exit('the fake authority is missing polkit\'s %s argument' % name)
+PYCHK
+then
+  say "mori-update D-Bus: SKIPPED, not tested. The fake authority no longer publishes"
+  say "  polkit's published signature, so the scenarios below cannot tell a wrong call from"
+  say "  a refused one."
+  exit 2
+fi
+
 base_dir="${MORI_DBUS_BASE:-/tmp}"
 boot_id="$(cat /proc/sys/kernel/random/boot_id)"
 archive=https://raw.githubusercontent.com/Morii-OS/mori-os/archive/debian
@@ -88,6 +114,9 @@ base = {
     'time': '2026-12-28T02:00:00+00:00',
     'status': 'available',
     'suite': 'trixie-nightly',
+    # Written by the updater since 1.4; present here so the service is tested against a
+    # file that carries it as well as against the older ones below, which do not.
+    'channel': 'nightly',
     'architecture': 'amd64',
     'keyring': '/usr/share/keyrings/mori-os-archive-keyring.gpg',
     'keyring_present': True,
@@ -188,6 +217,12 @@ case "\$cmd" in
     exit 0 ;;
   apply)
     echo "apply --yes" >> "\$CALLS"
+    if [ -e "\$FIX/block-apply" ]; then
+      # The updater refusing on its own contract: exit 2, one sentence saying why, and no
+      # write of any kind. What the service does with that is what is being proved.
+      echo "mori-update: there is not enough free space for this update (the 1.0 GiB download plus the 1.0 GiB copy kept for rollback, on the filesystem holding $scratch/var/cache/apt/archives: needs 1.1 GiB free, 40.0 MiB is free). Nothing was downloaded or installed." >&2
+      exit 2
+    fi
     echo "Downloading 3 package(s) from $archive"
     while [ -e "\$FIX/slow" ]; do sleep 0.1; done
     echo "Installing 3 package(s)"
@@ -339,6 +374,10 @@ say "-- root caller, polkit refuses --"
 run_scenario polkit-deny deny root
 say "-- unprivileged caller, polkit grants --"
 run_scenario polkit-grant grant nobody
+say "-- unprivileged caller, polkit wants a password nobody was asked for --"
+run_scenario polkit-challenge challenge nobody
+say "-- unprivileged caller, polkit is there and cannot answer --"
+run_scenario polkit-broken broken nobody
 
 say ""
 say "mori-update D-Bus: $passed passed, $failed failed"

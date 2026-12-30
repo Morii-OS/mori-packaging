@@ -62,20 +62,22 @@ esac
 gates=(
   "secrets|clone|no secret key or credential anywhere in the tree|debian/ci/secret-scan.sh"
   "identity|clone|no build or publish path fetches from or writes to Cutefish infrastructure|debian/ci/identity-scan.sh"
+  "workflow-artifacts|clone|every artifact a workflow uploads or downloads is named with an expression that expands in the job that uses it|debian/ci/workflow-artifact-names.sh"
   "rename-metadata|clone|renamed packages still own the files their .install files name|debian/ci/rename-static-check.sh"
+  "control-fields|clone|every relationship field in every control file is something dpkg can parse|debian/ci/control-syntax-check.sh"
   "release-identity|clone|versions, changelogs, release metadata and the AMD64-only architecture rule|debian/ci/check-versions.sh"
   "security-config|clone|polkit, D-Bus, systemd and file-ownership configuration as shipped|debian/ci/security-config-check.sh"
   "updater-files|clone|the updater package installs the files it claims, at the modes it claims|debian/mori-update/tools/check-shipped.py"
-  "updater|clone|APT signature verification, checksum and metadata validation, downgrade prevention, broken and half-configured detection, installed and pending truth, interruption and recovery, refusal of unauthenticated packages|debian/ci/test-mori-update.sh"
-  "dbus|clone|the privileged updater, its polkit and D-Bus boundaries, and the state Mori Settings reads|debian/ci/test-mori-update-dbus.sh"
+  "updater|clone|APT signature verification, checksum and metadata validation, downgrade prevention, broken and half-configured detection, installed and pending truth, interruption and recovery, refusal of unauthenticated packages, the release channel the suite and the signed index both name, and enough free space to finish what is downloaded|debian/ci/test-mori-update.sh"
+  "dbus|clone|the privileged updater, its polkit and D-Bus boundaries, and the state and refusal reasons Mori Settings reads|debian/ci/test-mori-update-dbus.sh"
   "settings-page|built|the Settings package a system installs is the one whose update page asks the Mori updater|debian/ci/settings-update-page-check.sh"
   "publish|clone|index generation, the signed Release file, the security flags and the release identity inside the signature|debian/ci/test-publish.sh"
   "publish-archive|debs|a tree an installed Mori system accepts, and every broken tree refused before the push|debian/ci/test-publish-archive.sh"
   "iso-archive|debs|an installed image finds the archive, the keyring and the updater|debian/ci/test-iso-archive.sh"
   "live-archive|network|the bytes a client actually receives over HTTPS verify, and are retrievable anonymously|debian/ci/archive-live-check.sh"
   "key-custody|signing-host|the recorded fingerprint is the key on every client and on the archive, and revocation is refused|debian/ci/key-custody-check.sh"
-  "migration|container|the file lists a rename moved and the upgrade from the old package names|debian/ci/migration-test.sh"
-  "install|job|dependency and conflict validation: the whole index installs clean|debian/ci/install-check.sh"
+  "migration|container|whichever upgrade this release performs: file-list parity plus the old-name upgrade when a rename is pending, or the same-name upgrade from the previous release when none is|debian/ci/migration-test.sh"
+  "install|job|the whole index installs clean into a fresh Debian 13, dependency and conflict closure, an unsigned tree refused by the installed updater, and a credential store a session can reach|debian/ci/install-check.sh"
 )
 
 say() { printf '%s\n' "$*"; }
@@ -108,8 +110,12 @@ if [[ -n "${RUNNER:-}" ]]; then
 elif command -v docker > /dev/null 2>&1 && docker info > /dev/null 2>&1; then
   have_runner=true
 fi
-# The migration gate needs two archives, not just the tools to run one: the pre-rename
-# package set beside the post-rename one. Nothing can invent the old set from a clone.
+# The migration gate needs two archives, not just the tools to run one: the package set a system
+# is already on beside the one it is being upgraded to. Nothing can invent the first from a clone.
+# Which of the two checks those archives need is decided from the archives themselves, in
+# migration-test.sh: a pending rename means parity plus the old-name upgrade, no pending rename
+# means the same-name upgrade. Either way the gate runs, and a release cannot answer it by
+# leaving the input out.
 have_two_archives=false
 if $have_runner && [[ -n "${MORI_OLD_DEBS:-}" && -d "${MORI_OLD_DEBS:-}" \
    && -n "${MORI_NEW_DEBS:-}" && -d "${MORI_NEW_DEBS:-}" ]]; then
@@ -149,7 +155,10 @@ reason() {
     network) say "        could not reach the published archive over HTTPS from here" ;;
     signing-host) say "        needs GNUPGHOME holding the archive secret key, and the recorded revocation certificate" ;;
     container) say "        needs MORI_OLD_DEBS and MORI_NEW_DEBS beside a Debian 13 runner (RUNNER or docker)" ;;
-    job) say "        proven by the install job in .github/workflows/build.yml, which mounts the built repository" ;;
+    # It names the scratch script rather than the signed tree on purpose: the install job has
+    # not needed the signing key since the two were split apart, which is the only reason the
+    # job ever ran on an ordinary push.
+    job) say "        proven by the install job in .github/workflows/build.yml, which indexes this run's packages with debian/ci/scratch-repository.sh and installs them into debian:trixie" ;;
   esac
 }
 
@@ -234,11 +243,23 @@ for row in "${gates[@]}"; do
       ;;
   esac
 
+  # Every other gate finds its own input in the tree; migration-test.sh needs to be *told*, because
+  # the archive a machine is already on is not something this checkout can invent. Passing the two
+  # directories the operator named is the difference between a migration gate that ran and one that
+  # printed a usage line and exited 1 while the summary still counted fourteen gates as run here.
+  gate_args=()
+  if [[ "$id" == migration ]]; then
+    mwork="${MIG_WORK:-$log_dir/migration-work}"
+    mkdir -p "$mwork"
+    gate_args=("$MORI_OLD_DEBS" "$MORI_NEW_DEBS" "$mwork")
+    gate_env+=("MIG_WORK=$mwork" "MIG_RESET=${MIG_RESET:-1}")
+  fi
+
   status=0
   if [[ "$cmd" == *.py ]]; then
-    (cd "$tree" && env ${gate_env[@]+"${gate_env[@]}"} python3 "$cmd") > "$log_dir/$id.log" 2>&1 || status=$?
+    (cd "$tree" && env ${gate_env[@]+"${gate_env[@]}"} python3 "$cmd" ${gate_args[@]+"${gate_args[@]}"}) > "$log_dir/$id.log" 2>&1 || status=$?
   else
-    (cd "$tree" && env ${gate_env[@]+"${gate_env[@]}"} bash "$cmd") > "$log_dir/$id.log" 2>&1 || status=$?
+    (cd "$tree" && env ${gate_env[@]+"${gate_env[@]}"} bash "$cmd" ${gate_args[@]+"${gate_args[@]}"}) > "$log_dir/$id.log" 2>&1 || status=$?
   fi
   if (( status == 0 )); then
     say "        ok  $(tail -n 3 "$log_dir/$id.log" | grep -Eo '[0-9]+ passed, [0-9]+ failed' | tail -1 || printf 'exit 0')"
@@ -279,11 +300,24 @@ if (( ${#failures[@]} > 0 )); then
     say "  failed   $failure"
   done
 fi
-if [[ "$mode" == release && ${#skipped[@]} -gt 0 ]]; then
+# A `job` gate is not a gate this host left unrun: the install check runs inside the packaging
+# pipeline, on the artifacts of that same run, and `runnable job` returns false on every host
+# including this one. Counting it here meant the paragraph below printed on every single release -
+# "refused", on a release that had run everything it can run - which is how a warning stops being
+# read. A real gap is already counted as a failure above, so this refusal now fires only when a
+# gate that *could* have run here did not, and it exits 1 so the verdict and the exit code cannot
+# disagree about whether a release may go out.
+refusable=()
+for skip in ${skipped[@]+"${skipped[@]}"}; do
+  [[ "${skip##*|}" == job ]] || refusable+=("$skip")
+done
+if [[ "$mode" == release && ${#refusable[@]} -gt 0 ]]; then
   say ""
-  say "--release refused: ${#skipped[@]} gate(s) did not run. A release published without"
-  say "the key custody check or the migration test is a release whose trust chain and"
-  say "upgrade path nobody looked at. Run this on the signing host."
+  say "--release refused: ${#refusable[@]} gate(s) that could have run here did not:"
+  for skip in "${refusable[@]}"; do say "  ${skip%%|*}"; done
+  say "A release published without the key custody check or the migration test is a release whose"
+  say "trust chain and upgrade path nobody looked at. Run this on the signing host."
+  exit 1
 fi
 
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then

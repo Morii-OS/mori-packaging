@@ -190,6 +190,41 @@ release. `mori-settings` reads `ID` to decide whether its About page has to say
 which system it is running on, so that file is what makes the desktop report
 Mori rather than leaving a Debian or Cutefish name on screen.
 
+Two more files are part of a release rather than of a build, because both are
+read from outside the package that carries them. `debian/release-info` is the
+identity `debian/publish.sh` stamps into the signed index — `version`, `name`,
+`channel`, `notes`, `date`, and the `feature` / `improvement` / `fix` lines the
+Software Update page shows — so a release published without editing it ships
+last release's words. `debian/ci/check-versions.sh` is what stops that being a
+silent act: it compares the file against `versions` and against the changelog and
+fails the run on a mismatch.
+
+A candidate is a release in this pipeline, not a build of one, and it is spelled
+two ways: Debian version `1.4.0~rc1`, tag `morios-1.4.0-rc1`. The tilde is
+Debian's own marker for "sorts below", which is what makes the final `1.4.0`
+supersede the candidate with no intervention — nothing is removed from the
+archive, the newer version simply wins. The tag cannot carry the tilde, because
+`git check-ref-format` refuses `~` in a refname, so `check-versions.sh` derives
+one from the other (`expected_tag="morios-${info_version//\~/-}"`) and requires
+them to agree. Paste the tag instead and the two drift apart, which is how a
+candidate ends up pointing at a release page that does not exist.
+
+`channel` is what a candidate is allowed to sit in, and the suite is checked
+against it. The channels Mori publishes are `nightly`/`trixie-nightly` and
+`stable`/`trixie-stable`; `prerelease`/`trixie-prerelease` is named in the code but is
+not published, because adding a suite means changing `mori-archive-keyring`
+sources, which is the one file every installed system already has. A `~rc`
+version on `nightly` is therefore the shipped route for a candidate, and the
+refusals are there for the cases that are wrong: `publish.sh` refuses a
+pre-release on `stable` and a plain version on `prerelease`, and `mori-update`
+repeats the same check at download time, so an index whose identity contradicts
+the archive it was read from is dropped before a desktop can offer it.
+
+Whether a candidate is *ready* is a different question from whether it is
+publishable, and this pipeline answers only the first. A candidate whose
+hardware acceptance has not happened is published as a GitHub prerelease and
+described as a candidate wherever it is named; it is not called complete.
+
 ## License
 
 Each package's licence is in its `debian/copyright` — 26 of those files, one per

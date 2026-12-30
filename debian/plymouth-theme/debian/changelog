@@ -4,9 +4,17 @@ mori-plymouth-theme (1.0-1) UNRELEASED; urgency=medium
     package is renamed cutefish-plymouth-theme -> mori-plymouth-theme and
     Provides the old name, so an installed system that still names it resolves
     here instead of losing its boot splash.
-  * The theme is mori-bloom: the four-petal Mori Bloom on the dark field, with
-    the passphrase dialog below it. Nothing here is taken from
+  * The theme is mori-bloom: the four-petal Mori Bloom alone on a pure black
+    field, with the passphrase dialog below it. Nothing here is taken from
     cutefishos/plymouth-theme, which carries no licence text.
+  * 1.4 defines the splash as a sequence, not a picture: after 0.3 s of bare
+    field the mark's opacity rises on a smoothstep across 2.6 s and then
+    holds, so the boot ends on the approved artwork itself at 1:1 and upright,
+    and a dialog or the root being mounted jumps it to that same final frame
+    instead of interrupting it. The field is #000000 and the progress hairline
+    stays hidden until the mark has settled. The theme repository's
+    artwork/boot-frames.py measures this off a booted guest's own panel; see
+    mori-boot-theme docs/BOOT.md.
   * The GRUB theme moves to /usr/share/grub/themes/mori and the grub.d drop-in
     to 50mori-boot-theme, so a machine that had the Cutefish files keeps them
     rather than inheriting a theme this package no longer ships.

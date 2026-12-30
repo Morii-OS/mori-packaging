@@ -44,22 +44,35 @@
 # than compiled into the Settings application or fetched from a web page.
 
 suite: trixie-nightly
-version: 1.3.0
-name: Mori OS 1.3.0
+version: 1.4.0~rc1
+name: Mori OS 1.4.0 Release Candidate 1
 channel: nightly
-notes: https://github.com/Morii-OS/mori-os/releases/tag/morios-1.3.0
-date: 2026-12-29
+notes: https://github.com/Morii-OS/mori-os/releases/tag/morios-1.4.0-rc1
+date: 2026-12-30
 
-# Every line below is prose this release chose to publish about itself, and it is the prose
-# Settings shows on the Software Update page. Nothing here is a sentence the application
-# writes: an index that left these out is shown on that page as a release that says nothing.
-intro: Mori 1.3 sets the size of the dock's icons apart from the size of its background, describes a release on the Software Update page before it asks anybody to install it, and shows the Mori Bloom on the About page.
-feature: Settings > Dock has two controls now: Icon size and Background size, each stored on its own and each previewed live as it moves.
-feature: Changing the icons leaves the dock's thickness, its corner radius, its padding and the strip of screen it reserves where they were, and the other way round.
-feature: The Software Update page reads a release's own name, introduction, new features, improvements and bug fixes out of the signed index the packages arrived in.
-feature: A release longer than four lines of description folds behind Show more, so the page stays a decision rather than turning into a changelog.
-feature: Security fixes are listed from the archive's flag on the packages pending on this machine, and the download size is the total the index weighed them at.
-improvement: The dock keeps its place on the screen when an icon grows, because the room it reserves comes from the background rather than from the icons.
-improvement: Settings panes take their surface colours from one named set instead of a value written out on each page.
-improvement: The Settings About page leads with the Mori Bloom artwork the boot splash uses, at its full colour and on its own square.
-fix: The About page no longer titled itself Cutefish on the one screen that answers what this computer is running.
+# Every line below "fix:" is a defect an installed 1.3 system had. Defects that 1.4 introduced and
+# repaired while it was still unreleased are not here, because no machine a person owns ever showed
+# them; that is how this file differs from a changelog, which records both.
+#
+# Mori 1.4 is a candidate, not the release: it is built from every merged 1.4 branch, indexed
+# and signed the same way a release is, and offered to the machines that look for it. The version
+# carries Debian's ~ because 1.4.0~rc1 sorts *below* 1.4.0, so the real release supersedes this
+# one by itself; the release page is tagged morios-1.4.0-rc1 because git refnames refuse a tilde.
+# What has not happened to this build is a person's own laptop, and no line below claims it has.
+
+intro: Mori 1.4 is the desktop arranged around one identity: the Bloom, the menu bar, the Control Center, the fonts, the pointer, the icons and the dock become settings describing the same surface, and a machine that was told to remember a password now does.
+feature: The Control Center is one panel for network, sound, brightness and power, showing only what this machine can actually reach, with the bar's indicators in it.
+feature: The whole menu bar is one Settings page: its corner radius, which items it holds and the order they sit in are chosen there rather than inferred from a default.
+feature: The Mori Bloom is one asset set the rest of the desktop resolves, so boot, the lock screen, the bar, the dock and the About page draw the same mark.
+feature: Settings > Fonts carries the desktop's typeface and the weight of its text, and the weight reaches every widget in the session rather than the shell alone.
+feature: Pointer themes come in light and dark, chosen apart from the colour scheme, and the choice says which of the two is in force.
+feature: The application icons are drawn rather than photographed - one canvas, one stroke, one radius, one superelliptic plate - so a bigger dock shows an edge instead of a blur.
+feature: The dock's spacing becomes two settings of its own, and clicking an icon now does what that window's state says it should.
+feature: Boot shows the Bloom animated for four seconds ahead of the login screen, on the same clock as the Plymouth theme.
+feature: Ten wallpaper designs ship, one tile each in Settings, each drawn at the resolution the desktop runs at.
+improvement: Every surface the shell floats over the desktop rounds from one shared corner scale owned by the toolkit, rather than from a number that file happened to be written with.
+improvement: The Software Update page says which channel this machine follows and why an update was refused, in the updater's own words rather than a paraphrase.
+improvement: An empty keyring and no keyring at all are different answers, and the desktop says which one it found instead of showing nothing.
+fix: A credential the desktop was told to remember is stored, and login unlocks the store with the password the person already typed.
+fix: Install and Restart reach the polkit authority that is running. 1.3 asked its interface wrongly, folded the failure into "no polkit authority", and refused every request before it started.
+fix: Unlocking is not a pause. 1.3 held a session in the locked state waiting for a frame from a display that shows nothing, so with the lid closed the answer arrived only when that panel woke.

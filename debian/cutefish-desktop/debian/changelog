@@ -1,3 +1,58 @@
+cutefish-desktop (1.4.0~rc1) UNRELEASED; urgency=medium
+
+  [ Mori OS ]
+  * Mori OS 1.4.0~rc1, the candidate for 1.4. It is a candidate because of one thing this
+    project will not fake: no person has run 1.4 on their own machine yet, so the hardware
+    that the release is *for* - the panel that resumes from suspend, the finger that reads a
+    password, the GPU that composites the new Control Center - has been described by a
+    disposable Debian 13 and by CI rather than experienced. Everything below is what the
+    packages built from the 1.4 branches do, and each line is a change that has a test or a
+    measurement behind it. The version carries Debian's ~ on purpose: 1.4.0~rc1 sorts below
+    1.4.0, so the release supersedes its own candidate by itself, with no downgrade and no
+    pin, and debian/cutefish-desktop/debian/rules stops stripping the marker from
+    /usr/lib/os-release so a machine running the candidate says so out loud. The release page
+    is tagged morios-1.4.0-rc1 because git refnames refuse a tilde, which is the one place the
+    two spellings differ.
+  * The desktop is arranged around one identity instead of several. The Mori Bloom is a single
+    asset set that boot, the lock screen, the menu bar, the dock and the About page all resolve,
+    drawn from the approved artwork's geometry with its ink carried in the file rather than in a
+    stop-opacity that rasterises black. The menu bar gained the four cells it never had and the
+    whole bar became one Settings page - radius, items and order chosen there - where the bar's
+    corner and the menus hanging from it are one number.
+  * A Control Center. One panel for network, sound, brightness and power that reports the machine
+    it is on and offers only what that machine can reach, with the bar's indicators inside it. It
+    stands its rows apart, and a menu moved while open no longer closes on the way.
+  * Fonts, pointers and icons become settings that describe the same surface. Settings > Fonts
+    carries the typeface and the text weight, and the weight travels to every widget in the
+    session through the toolkit rather than to the shell alone; the pointer has a light and a dark
+    theme chosen apart from the colour scheme; and the application icons are drawn from one canvas
+    with one stroke and one plate instead of being photographed bitmaps in a directory called
+    scalable, which is what made a bigger dock a blur and a colour change a repaint.
+  * The dock's spacing is two settings of its own, read apart from the icon size 1.3 split out, and
+    a click on an icon does what that window's state says it should rather than what the last click
+    did. The legacy margin is read from a pre-1.3 configuration rather than replaced by a
+    default.
+  * Every surface the shell floats over the desktop rounds from one shared corner scale owned by
+    cutefish-toolkit's ui::Theme. Eleven radii between 8 and 36 became six steps, and three
+    repository-local guards fail a build - not a review comment - the moment a surface takes a
+    number
+    of its own again. The Alt-Tab island is the one recorded exception, with its reason.
+  * A machine that is told to remember a password does. mori-desktop and cutefish-framework now
+    depend on gnome-keyring and libpam-gnome-keyring, so a system installing 1.4 has something
+    behind org.freedesktop.secrets, and login unlocks the store with the password the person already
+    typed instead of asking for one they never chose. The shell distinguishes an empty keyring from
+    no keyring and says which it found; 1.3 could not tell, which is why it stayed quiet while
+    nothing was being stored.
+  * Unlocking is not a pause. The lock screen stopped waiting on a display that shows nothing, and
+    boot carries the Bloom as a four-second animated brand ahead of the login screen, on the same
+    clock as the Plymouth theme.
+  * The Software Update page says what it is refusing and why. It names the channel this machine
+    follows - read from the suite in its own apt source, not from a switch - shows the updater's own
+    refusal reason on the card that holds it, and bills free space per filesystem the transaction
+    writes to. Ten wallpaper designs arrive with it, one tile each in Settings.
+
+ -- Mori OS <devel@morii-os.invalid>  Wed, 30 Dec 2026 07:40:00 +0000
+
 cutefish-desktop (1.3.0) UNRELEASED; urgency=medium
 
   [ Mori OS ]

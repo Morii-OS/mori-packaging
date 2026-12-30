@@ -154,6 +154,19 @@ for name in mori-archive-keyring mori-update; do
 done
 echo "==> [update] mori-archive-keyring and mori-update are in the package lists"
 
+# The same reason, a different failure: nothing here stops the build from working, but an
+# image without a Secret Service provider is an image where every password an application
+# offered to remember was thrown away, and the display manager's PAM line for unlocking it
+# (-optional pam_gnome_keyring.so) passes quietly when the module is not installed. Say it
+# before the hour of building, not after the first reboot.
+for name in gnome-keyring libpam-gnome-keyring; do
+    if ! grep -q "^${name}$" config/package-lists/desktop.list.chroot; then
+        echo "config/package-lists/desktop.list.chroot does not list $name." >&2
+        exit 1
+    fi
+done
+echo "==> [secrets] gnome-keyring and libpam-gnome-keyring are in the package lists"
+
 ARCH="$(dpkg --print-architecture)"
 # A BIOS-bootable hybrid image exists only for amd64; arm64 boots UEFI alone.
 if [[ "$ARCH" == amd64 ]]; then
