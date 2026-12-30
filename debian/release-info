@@ -50,6 +50,10 @@ channel: nightly
 notes: https://github.com/Morii-OS/mori-os/releases/tag/morios-1.4.0-rc1
 date: 2026-12-30
 
+# Every line below "fix:" is a defect an installed 1.3 system had. Defects that 1.4 introduced and
+# repaired while it was still unreleased are not here, because no machine a person owns ever showed
+# them; that is how this file differs from a changelog, which records both.
+#
 # Mori 1.4 is a candidate, not the release: it is built from every merged 1.4 branch, indexed
 # and signed the same way a release is, and offered to the machines that look for it. The version
 # carries Debian's ~ because 1.4.0~rc1 sorts *below* 1.4.0, so the real release supersedes this
@@ -69,7 +73,6 @@ feature: Ten wallpaper designs ship, one tile each in Settings, each drawn at th
 improvement: Every surface the shell floats over the desktop rounds from one shared corner scale owned by the toolkit, rather than from a number that file happened to be written with.
 improvement: The Software Update page says which channel this machine follows and why an update was refused, in the updater's own words rather than a paraphrase.
 improvement: An empty keyring and no keyring at all are different answers, and the desktop says which one it found instead of showing nothing.
-improvement: The login screen stops waiting on a display that shows nothing, so unlocking is not a pause.
 fix: A credential the desktop was told to remember is stored, and login unlocks the store with the password the person already typed.
-fix: A Control Center row expands without closing the menu it lives in, and standing the rows apart no longer moves a menu that is open.
-fix: A menu bar that has not read its settings yet says so, rather than drawing its own defaults over choices a person made.
+fix: Install and Restart reach the polkit authority that is running. 1.3 asked its interface wrongly, folded the failure into "no polkit authority", and refused every request before it started.
+fix: Unlocking is not a pause. 1.3 held a session in the locked state waiting for a frame from a display that shows nothing, so with the lid closed the answer arrived only when that panel woke.
