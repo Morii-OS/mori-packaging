@@ -1476,6 +1476,105 @@ assert module.channel_conflict(config, Index('', '')) == '', \
     'an index naming no channel contradicted nothing, which it cannot'
 PYTHON
 
+say "== step 20: there has to be room for what an update writes =="
+# An update writes the download, a second copy kept for rollback, and the unpacked files, and
+# on a Mori system all three want the same free space. A disk that runs out during dpkg's run
+# leaves a package half-configured, which is the one failure this program cannot walk back - so
+# the room is asked for before the first byte, and a status page says so before anyone presses
+# a button. These are the rules, against the real filesystems of this machine.
+python3 - "$program" "$root" <<'PYTHON' && ok "the room an update needs is measured, not assumed" \
+  || bad "the free-space rule did not hold"
+import importlib.machinery, importlib.util, os, sys, types
+
+loader = importlib.machinery.SourceFileLoader('m', sys.argv[1])
+spec = importlib.util.spec_from_loader('m', loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+root = sys.argv[2]
+
+# The filesystem under the scratch tree has real free space, so this is not a fixture asserting
+# against itself.
+room = module.filesystem_room(root)
+assert room is not None, 'statvfs could not be read for %s' % root
+key, free = room
+assert free > 0, free
+
+# A path that does not exist yet is measured on its nearest existing parent, which is the state
+# a first run is actually in: apt has not created its download directory and nothing has been
+# retained yet.
+missing = os.path.join(root, 'no-such-directory', 'nor-this-one')
+assert module.filesystem_room(missing) == room, (module.filesystem_room(missing), room)
+
+
+def config_for(cache, retain):
+    return {'cache_archives': cache, 'retain_dir': retain, 'suite': 'trixie-nightly'}
+
+
+# Two rows of the same size: the download and the retained copy are both real writes.
+rows = [{'size': 10 << 20, 'installed_size': 40 << 20},
+        {'size': 5 << 20, 'installed_size': 8 << 20}]
+config = config_for(os.path.join(root, 'var/cache/apt/archives'),
+                    os.path.join(root, 'var/lib/mori-update/retain'))
+
+# Roomy: nothing to say.
+refusal, notes = module.space_check(config, rows)
+assert refusal == '', refusal
+assert notes == [], notes
+assert module.space_check(config, [])[0] == '', 'an empty set was refused'
+
+# A set no filesystem holds: the refusal has to name the space it wanted and the space there is.
+huge = [{'size': 4 << 40, 'installed_size': 4 << 40}]
+refusal, notes = module.space_check(config, huge)
+assert 'not enough free space' in refusal, refusal
+assert 'needs ' in refusal and 'is free' in refusal, refusal
+assert 'Nothing was downloaded or installed' in refusal, refusal
+assert '--only' in refusal, 'the refusal offered no way round it'
+
+# And the arithmetic is per filesystem, not per directory: two writes onto one filesystem are
+# one bill, which is why a check of each directory alone would pass while the pair did not fit.
+free_now = module.filesystem_room(root)[1]
+tight = [{'size': (free_now - module.SPACE_MARGIN) // 2, 'installed_size': 0}]
+refusal, _ = module.space_check(config, tight)
+assert refusal == '', 'a set that fits was refused: %s' % refusal
+twice = [{'size': (free_now - module.SPACE_MARGIN) // 2 + 1, 'installed_size': 0}]
+refusal, _ = module.space_check(config, twice)
+assert 'not enough free space' in refusal, \
+    'the download and its retained copy were counted once each on one filesystem'
+
+# A filesystem that cannot be read is said, not silently passed - and it does not stop an
+# update on its own, because the machine's real blocker is the write that fails.
+def blind(path):
+    return None
+
+
+real_room = module.filesystem_room
+module.filesystem_room = blind
+try:
+    refusal, notes = module.space_check(config, rows)
+    assert refusal == '', 'an unreadable filesystem refused an update by itself: %s' % refusal
+    assert notes and 'could not be read' in notes[0], notes
+finally:
+    module.filesystem_room = real_room
+assert module.filesystem_room is real_room
+
+# The two numbers come from the index, so a package whose Installed-Size is missing is counted as
+# zero unpacked rather than crashing a status run - and the download still counts.
+partial = [{'size': 10 << 20}]
+refusal, notes = module.space_check(config, partial)
+assert refusal == '', refusal
+PYTHON
+expect_run 0 "a status run on this machine reports room, not a refusal" \
+  "${args[@]}" check --json
+if python3 -c '
+import json, sys
+payload = json.loads(sys.argv[1])
+assert payload["status"] != "blocked", payload["notes"]
+' "$last_output"; then
+  ok "the honest archive still reads as an update, so the check is not a blanket refusal"
+else
+  bad "the free-space check blocked a set that fits: $(head -c 300 <<<"$last_output")"
+fi
+
 say
 say "mori-update: $passed passed, $failed failed"
 say "scratch tree removed; nothing was installed on this system."

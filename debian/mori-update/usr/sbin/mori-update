@@ -597,6 +597,10 @@ class Metadata:
                 'sha256': digest.upper(),
                 'filename': first(stanza, 'Filename'),
                 'size': int(first(stanza, 'Size', '0') or 0),
+                # Installed-Size is in KiB, per policy. Together with `size' above these are
+                # the two numbers an update can run a filesystem out of: the download and the
+                # unpacking are different writes in different places.
+                'installed_size': int(first(stanza, 'Installed-Size', '0') or 0) * 1024,
                 'architecture': architecture,
                 'source': self.source.url,
                 # What a person reading an update list needs: one line about the
@@ -1071,6 +1075,87 @@ def prune(config):
         shutil.rmtree(os.path.join(config['retain_dir'], old), ignore_errors=True)
 
 
+# An update writes the same bytes twice in two places and then unpacks a third amount, and on
+# the shipped system all three land on the same filesystem. The margin is not part of that
+# arithmetic: it is the room a filesystem needs for its own bookkeeping while a write is in
+# progress, and the difference between an update that declines and one that runs the disk dry
+# inside dpkg's run and leaves the system half-configured.
+SPACE_MARGIN = 32 << 20
+
+# Mori installs onto one root filesystem, so dpkg's writes all land here. If an install ever
+# puts /usr or /var on a mount of their own, this is the line that has to become per-mount.
+INSTALL_TARGET = '/'
+
+
+def filesystem_room(path):
+    """(which filesystem, bytes free) for a write to `path', or None when it cannot be asked.
+
+    The path frequently does not exist yet - apt creates its download directory, and the retain
+    directory appears with the first run that needs one - so the nearest existing parent is
+    measured, which is the same filesystem either way.
+    """
+    asked = path
+    while asked and not os.path.isdir(asked):
+        parent = os.path.dirname(asked)
+        if parent == asked:
+            break
+        asked = parent
+    if not asked:
+        return None
+    try:
+        stat = os.statvfs(asked)
+        key = os.stat(asked).st_dev
+    except OSError:
+        return None
+    return key, stat.f_bavail * stat.f_frsize
+
+
+def space_check(config, rows):
+    """(why this cannot run, notes) for installing `rows'; ('', []) when there is room.
+
+    A disk that fills during an install does not fail the way a failed download does. The
+    package is left half-configured, the filesystem may be short of the space its own journal
+    needed, and the recovery is not "try again later" but repairing a system - which this
+    program cannot undo. So the room is asked for before the first byte is written.
+
+    Bytes are totalled per filesystem rather than checked per directory, because on a Mori
+    system the download, the rollback copy and the unpacked files all want the same free space
+    and three separate checks of one filesystem would each pass while the sum did not fit.
+    """
+    if not rows:
+        return '', []
+    download = sum(int(row.get('size') or 0) for row in rows)
+    unpacked = sum(int(row.get('installed_size') or 0) for row in rows)
+    plans = [('the %s download' % format_bytes(download), config['cache_archives'], download),
+             ('the %s copy kept for rollback' % format_bytes(download),
+              config['retain_dir'], download),
+             ('the %s it unpacks' % format_bytes(unpacked), INSTALL_TARGET, unpacked)]
+    totals, notes = {}, []
+    for what, where, amount in plans:
+        room = filesystem_room(where)
+        if room is None:
+            notes.append('free space for %s (%s) could not be read, so it was not counted'
+                         % (what, where))
+            continue
+        key, free = room
+        entry = totals.setdefault(key, {'where': where, 'free': free,
+                                        'bytes': 0, 'what': []})
+        entry['bytes'] += amount
+        entry['what'].append(what)
+    short = []
+    for entry in totals.values():
+        needed = entry['bytes'] + SPACE_MARGIN
+        if entry['free'] < needed:
+            short.append('%s, on the filesystem holding %s: needs %s free, %s is free'
+                         % (' plus '.join(entry['what']), entry['where'],
+                            format_bytes(needed), format_bytes(entry['free'])))
+    if short:
+        return ('there is not enough free space for this update (%s). Free the space and try '
+                'again, or install a smaller set with "mori-update apply --yes --only '
+                '<package>". Nothing was downloaded or installed.' % '; '.join(short)), notes
+    return '', notes
+
+
 def channel_conflict(config, metadata):
     """Why this verified index must not be used on this machine, or '' when it may.
 
@@ -1153,6 +1238,13 @@ def status_payload(config):
     payload['bytes'] = sum(row['size'] for row in pending)
     payload['security'] = sum(1 for row in pending if row['security'])
     payload['status'] = 'available' if pending else 'up-to-date'
+    # The same room check `apply' runs, so a page can say there is not enough space before a
+    # person presses the button instead of after a run stopped with a package half-configured.
+    room, room_notes = space_check(config, pending)
+    payload['notes'].extend(room_notes)
+    if room:
+        payload['status'] = 'blocked'
+        payload['notes'].append(room)
     payload['signer'] = metadata.signer
     payload['archive'] = metadata.source.url
     payload['index_sha256'] = metadata.packages_sha
@@ -1541,6 +1633,14 @@ def command_apply(config, args):
                              ', '.join(guarded)))
         expected = {row['package']: row for row in chosen}
         names = sorted({row['package'] for row in chosen})
+        # Before anything is fetched, and for the set that was actually chosen rather than
+        # everything the index offers: a partial install from a full disk is the one failure
+        # mode an updater cannot walk back afterwards.
+        conflict, room_notes = space_check(config, [expected[name] for name in names])
+        for note in room_notes:
+            print('Noting: %s' % note)
+        if conflict:
+            raise Blocked(conflict)
         # dpkg's own answer to "is anything already half-installed". An update run
         # on top of it is the case where an updater does damage quietly: apt would
         # configure the old breakage as a side effect of installing the new thing,
