@@ -521,19 +521,24 @@ jobs:
         with:
           path: packaging
 
+      # Named, not patterned. download-artifact writes what a pattern matched into the
+      # path it was given rather than into a directory per artifact, so the two downloads
+      # below would merge into out/ and out/packages-amd64 would exist only as the empty
+      # directory the next step makes for itself. Measured in run 52713234212: every file
+      # landed in out/, and the step that indexes them found nothing to index.
       - name: Download packages
         if: needs.build.result == 'success'
         uses: actions/download-artifact@v8
         with:
-          pattern: packages-*
-          path: out
+          name: packages-${{ matrix.arch }}
+          path: out/packages-${{ matrix.arch }}
 
       - name: Download WebKit
         if: needs.webkit.result == 'success'
         uses: actions/download-artifact@v8
         with:
-          pattern: webkit-*
-          path: out
+          name: webkit-${{ matrix.arch }}
+          path: out/webkit-${{ matrix.arch }}
 
       - name: Add WebKit
         run: |
@@ -579,6 +584,12 @@ jobs:
           for arch in amd64; do
             if compgen -G "out/packages-$arch/*.changes" > /dev/null; then
               inputs+=("out/packages-$arch")
+            elif [[ "${{ needs.build.result }}" == "success" ]]; then
+              # An archive published without the packages this run built would be signed,
+              # served, and wrong. Say so here rather than let publish.sh index an empty tree.
+              echo "Error: the build succeeded but out/packages-$arch holds no .changes." >&2
+              ls -1 out >&2 || true
+              exit 1
             fi
           done
 
@@ -683,18 +694,20 @@ jobs:
         with:
           path: packaging
 
+      # Named for the same reason as in the repository job: a pattern writes into the path
+      # it is given, and the two would land on top of each other.
       - name: Download packages
         uses: actions/download-artifact@v8
         with:
-          pattern: packages-*
-          path: out
+          name: packages-${{ matrix.arch }}
+          path: out/packages-${{ matrix.arch }}
 
       - name: Download WebKit
         if: needs.webkit.result == 'success'
         uses: actions/download-artifact@v8
         with:
-          pattern: webkit-*
-          path: out
+          name: webkit-${{ matrix.arch }}
+          path: out/webkit-${{ matrix.arch }}
 
       - name: Add WebKit
         run: |
