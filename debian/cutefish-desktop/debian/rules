@@ -2,8 +2,14 @@
 
 include /usr/share/dpkg/pkg-info.mk
 
-# The release version without the snapshot and rebuild suffixes.
-RELEASE := $(firstword $(subst ~, ,$(subst +, ,$(DEB_VERSION_UPSTREAM))))
+# The release version the system reports, without the snapshot and rebuild suffixes.
+#
+# A +snapshot or +buildNNN is one rebuild of a release, so it goes. A Debian ~ pre-release
+# marker is not a rebuild suffix - it is the release's own name - so it stays: a machine that
+# installed 1.4.0~rc1 is not a machine that installed 1.4.0, and "what is this computer running"
+# is the one screen nobody should have to guess at. Dropping the marker is what made an
+# installed candidate report the version of a release that had not happened yet.
+RELEASE := $(firstword $(subst +, ,$(DEB_VERSION_UPSTREAM)))
 
 %:
 	dh $@

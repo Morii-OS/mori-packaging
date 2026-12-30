@@ -111,10 +111,20 @@ else
 fi
 
 if [[ $info_notes =~ ^https://github\.com/Morii-OS/mori-os/releases/tag/[^/]+$ ]]; then
-  if [[ -z $info_version || $info_notes == *"morios-$info_version"* ]]; then
-    ok "the notes URL is a Mori release tag naming this version"
+  # A release candidate is two strings that are not the same string, and neither can be
+  # written like the other. The version has to be dpkg's way of writing a candidate -
+  # 1.4.0~rc1, because the tilde is what sorts it *below* 1.4.0 so the real release supersedes
+  # it on its own, while 1.4.0-rc1 sorts above it and leaves every candidate machine needing a
+  # hand-held downgrade. The tag cannot use that tilde: git check-ref-format refuses ~ in a
+  # refname, so the release page is morios-1.4.0-rc1. The old comparison asked the URL to
+  # contain the version and so asked for a ref that cannot exist, which meant the only way to
+  # stage a candidate was to break one of the two rules this file exists to keep.
+  expected_tag="morios-${info_version//\~/-}"
+  if [[ -z $info_version || $info_notes == "https://github.com/Morii-OS/mori-os/releases/tag/$expected_tag" ]]; then
+    ok "the notes URL is the Mori release tag this version is published under ($expected_tag)"
   else
     bad "debian/release-info notes=$info_notes does not name version $info_version"
+    say "        a candidate $info_version is the page .../tag/$expected_tag;"
     say "        a release page for a different version is worse than no link at all."
   fi
 else
