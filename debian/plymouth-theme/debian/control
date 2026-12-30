@@ -20,10 +20,16 @@ Provides: cutefish-plymouth-theme (= ${binary:Version})
 Replaces: cutefish-plymouth-theme
 Breaks: cutefish-plymouth-theme
 Description: Mori OS boot splash and boot menu themes
- The Plymouth boot splash of Mori OS: the Mori Bloom on a dark field, with the
- passphrase prompt below it and a hairline progress bar between the two. The
- bloom is the one place the symbol appears in colour; everywhere else on the
- desktop it is monochrome.
+ The Plymouth boot splash of Mori OS: the Mori Bloom alone on a pure black
+ field, opening from nothing to the full mark over four seconds, so that the
+ last thing the splash draws is the logo itself rather than a frame of an
+ animation. The passphrase prompt sits below the mark and the hairline
+ progress bar under that, both hidden until the mark has settled.
+ .
+ The bloom is monochrome here as everywhere else in the system - light petals
+ on black, because black is what the panel is before anything has been drawn
+ on it. This is the one place Mori allows a pure black ground, and it is a
+ decision rather than a default.
  .
  Also the GRUB boot menu theme, which puts the same flower and the same field
  behind the list of entries, so the machine says Mori from the first screen it
