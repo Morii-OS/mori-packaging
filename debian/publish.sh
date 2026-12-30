@@ -253,6 +253,59 @@ stamp_release() {
     echo "Error: $RELEASE_INFO is for $SUITE but names no version." >&2
     exit 1
   fi
+  # The channel has to be the one this suite is, and the version has to be the kind that
+  # channel carries. Both are refusals rather than warnings because everything downstream
+  # trusts the pair: an installed machine reads the suite from its own apt source and the
+  # channel from this index, and the updater now stops when the two disagree - so a
+  # mislabelled publish here is not a cosmetic slip, it is an archive that every machine on
+  # that suite refuses to update from. The version shape matters for the same reason in dpkg's
+  # own terms: 1.4.0~rc1 sorts below 1.4.0 and a candidate is superseded by its release on its
+  # own, while 1.4.0-rc1 sorts *above* it and every candidate machine is left to be downgraded
+  # by hand.
+  case "$channel" in
+    '') ;;
+    nightly|prerelease|stable)
+      case "$channel" in
+        nightly) want=trixie-nightly ;;
+        prerelease) want=trixie-prerelease ;;
+        stable) want=trixie-stable ;;
+      esac
+      if [[ "$SUITE" != "$want" ]]; then
+        echo "Error: $RELEASE_INFO says channel $channel, which Mori publishes as suite $want," >&2
+        echo "       and this publish is for suite $SUITE." >&2
+        echo "       Either publish it under $want or name the channel $SUITE belongs to." >&2
+        exit 1
+      fi
+      ;;
+    *)
+      echo "Error: $RELEASE_INFO says channel $channel, which is not one Mori publishes." >&2
+      echo "       The channels are nightly, prerelease and stable." >&2
+      exit 1
+      ;;
+  esac
+  if [[ -n "$channel" ]]; then
+    # The markers are the ones debian/ci/check-versions.sh compares against PRERELEASE_MARKERS
+    # in debian/mori-update/usr/sbin/mori-update, because this list and the updater's rule are
+    # the same rule seen from two ends: what is refused here must never be what an installed
+    # machine then refuses to read.
+    case "$version" in
+      *~rc*|*~pre*|*~beta*|*~alpha*) pre=yes ;;
+      *) pre=no ;;
+    esac
+    if [[ "$channel" == stable && "$pre" == yes ]]; then
+      echo "Error: the stable channel cannot carry version $version, which is a pre-release." >&2
+      echo "       Publish it on prerelease, or release $version without the ~ marker." >&2
+      exit 1
+    fi
+    if [[ "$channel" == prerelease && "$pre" == no ]]; then
+      echo "Error: the prerelease channel cannot carry version $version, which is not a" >&2
+      echo "       pre-release. dpkg puts a final version above the candidate that leads to it" >&2
+      echo "       only when that candidate carries a ~ marker, so a plain version here leaves" >&2
+      echo "       every candidate machine behind with nothing that supersedes it." >&2
+      echo "       Publish $version~rc1 on prerelease, or publish $version on stable." >&2
+      exit 1
+    fi
+  fi
   # The notes URL is the one field an installed desktop is asked to open. Refusing a
   # value that is not Mori's own release page here is cheaper than publishing a signed
   # index whose link every client then has to drop on the floor.

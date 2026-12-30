@@ -103,10 +103,11 @@ else
   say "        an installed system would be told $info_version is available and print $desktop as itself."
 fi
 
-if [[ $info_suite =~ ^(trixie-nightly|trixie-stable|trixie)$ ]]; then
+if [[ $info_suite =~ ^(trixie-nightly|trixie-prerelease|trixie-stable)$ ]]; then
   ok "the release identity is staged for a suite Mori publishes ($info_suite)"
 else
   bad "debian/release-info has suite=$info_suite, which is not one of the suites Mori publishes"
+  say "        the channels are trixie-nightly, trixie-prerelease and trixie-stable."
 fi
 
 if [[ $info_notes =~ ^https://github\.com/Morii-OS/mori-os/releases/tag/[^/]+$ ]]; then
@@ -126,11 +127,84 @@ else
   bad "debian/release-info date=$info_date is not YYYY-MM-DD"
 fi
 
-if [[ -z $info_channel || $info_channel =~ ^(nightly|stable|validation)$ ]]; then
+if [[ -z $info_channel || $info_channel =~ ^(nightly|prerelease|stable)$ ]]; then
   ok "the channel is one Mori defines (${info_channel:-unset})"
 else
-  bad "debian/release-info channel=$info_channel is not nightly, stable or validation"
+  bad "debian/release-info channel=$info_channel is not nightly, prerelease or stable"
 fi
+
+# Channel and suite are one fact said twice, and the pair is what an installed machine checks
+# itself against: mori-update reads the suite out of the apt source, reads Mori-Channel out of
+# the signed index, and refuses an update when the two disagree. Staging a release that
+# contradicts itself therefore does not merely look untidy - it publishes an archive that
+# every machine on that suite declines to install. debian/publish.sh refuses the same pair;
+# this catches it before anything is built, which is the point of this file.
+case "$info_channel" in
+  '') ;;
+  nightly)    want_suite=trixie-nightly ;;
+  prerelease) want_suite=trixie-prerelease ;;
+  stable)     want_suite=trixie-stable ;;
+  *)          want_suite='' ;;
+esac
+if [[ -n "$info_channel" && -n "$want_suite" ]]; then
+  if [[ "$info_suite" == "$want_suite" ]]; then
+    ok "channel $info_channel and suite $info_suite are the same channel"
+  else
+    bad "debian/release-info says channel=$info_channel, which is suite $want_suite, and suite=$info_suite"
+    say "        every machine reading $info_suite would be refused an update by mori-update."
+  fi
+fi
+
+# And the version has to be the kind the channel carries. dpkg puts a ~ marker below the
+# version it marks, which is what makes a candidate superseded by its own release without a
+# downgrade; the same shape on stable is a release that has not happened yet being offered
+# as one that has.
+case "$info_version" in
+  *~rc*|*~pre*|*~beta*|*~alpha*) info_pre=yes ;;
+  *) info_pre=no ;;
+esac
+if [[ "$info_channel" == stable && "$info_pre" == yes ]]; then
+  bad "the stable channel cannot carry the pre-release version $info_version"
+elif [[ "$info_channel" == prerelease && "$info_pre" == no ]]; then
+  bad "prerelease holds $info_version, which reads as a final release; write it $info_version~rc1"
+else
+  ok "the version $info_version is the kind the ${info_channel:-stated} channel carries"
+fi
+
+# And the three copies of that shape rule have to be the same rule. It is written three times
+# on purpose - this file checks a staged release-info, debian/publish.sh refuses to sign one,
+# and an installed machine refuses to install one, and a build host can run any of the three
+# without the others - which is also exactly how three copies drift apart. So the lists are
+# compared rather than trusted: a marker added to the updater and not to the publisher would
+# publish an archive every machine on that channel then refuses to update from.
+updater_markers="$(sed -n 's/^PRERELEASE_MARKERS = (\(.*\))/\1/p' \
+  debian/mori-update/usr/sbin/mori-update | grep -o '~[a-z]*' | sort -u | tr '\n' ' ')"
+publish_markers="$(grep -m1 'pre=yes' debian/publish.sh | grep -o '~[a-z]*' | sort -u | tr '\n' ' ')"
+this_markers="$(grep -m1 'info_pre=yes' debian/ci/check-versions.sh | grep -o '~[a-z]*' | sort -u | tr '\n' ' ')"
+if [[ -n $updater_markers && "$publish_markers" == "$updater_markers" \
+      && "$this_markers" == "$updater_markers" ]]; then
+  ok "one pre-release rule in three files: $updater_markers"
+else
+  bad "the pre-release marker lists disagree"
+  say "        mori-update   [$updater_markers]"
+  say "        publish.sh    [$publish_markers]"
+  say "        this file     [$this_markers]"
+fi
+
+# The channel names themselves are duplicated the same way, so they are compared too: the
+# three suites below are the three the updater maps, and an entry missing on either side is an
+# index published to a suite no machine recognises or read from a suite nothing publishes.
+for pair in "trixie-nightly:nightly" "trixie-prerelease:prerelease" "trixie-stable:stable"; do
+  suite="${pair%%:*}"
+  channel="${pair#*:}"
+  if grep -Eq "'$channel': *'$suite'" debian/mori-update/usr/sbin/mori-update \
+     && grep -Eq "^ *$channel\) +want=$suite *;;" debian/publish.sh \
+     && grep -Eq "^ *$channel\) +want_suite=$suite *;;" debian/ci/check-versions.sh; then
+    ok "$channel is suite $suite in the updater, the publisher and this check"
+  else
+    bad "$channel/$suite is not stated the same way in all three files"
+  fi
+done
 
 say "== the release prose is something a page can show =="
 # What the update page reads about a release is the prose staged here and stamped into the

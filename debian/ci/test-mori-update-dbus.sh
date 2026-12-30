@@ -114,6 +114,9 @@ base = {
     'time': '2026-12-28T02:00:00+00:00',
     'status': 'available',
     'suite': 'trixie-nightly',
+    # Written by the updater since 1.4; present here so the service is tested against a
+    # file that carries it as well as against the older ones below, which do not.
+    'channel': 'nightly',
     'architecture': 'amd64',
     'keyring': '/usr/share/keyrings/mori-os-archive-keyring.gpg',
     'keyring_present': True,

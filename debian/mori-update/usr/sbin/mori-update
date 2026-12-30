@@ -46,6 +46,90 @@ import urllib.request
 DEFAULT_CONFIG = '/etc/mori-update/config.json'
 DEB822_SOURCES = '/etc/apt/sources.list.d/mori-os.sources'
 
+# Mori's release channels. A channel is a suite, not a switch inside an application:
+# which one a machine follows is decided by the `Suites:` field of the signed apt source
+# that mori-archive-keyring installs, and the updater reads that rather than being told.
+#
+#   stable      Published releases. Nothing reaches it that has not been released.
+#   prerelease  Release candidates of the release that comes next. It exists so a
+#               candidate can be installed by someone who asked for one without
+#               anybody on stable receiving it by accident.
+#   nightly     Every merged change, built on schedule. Mori's archive today publishes
+#               this one and no other; the two rows above are what a release and a
+#               candidate will be published into.
+#
+# Each channel's version has to look like its name, because dpkg's ordering is what
+# decides whether an installed machine considers it an upgrade: `1.4.0~rc1` sorts below
+# `1.4.0` - the `~` is Debian's documented way of writing a pre-release - so a candidate
+# published as `1.4.0~rc1` is superseded by the real `1.4.0` on its own, with no
+# downgrade and no pin. A candidate published as `1.4.0-rc1` would sort *above* `1.4.0`
+# and every prerelease machine would have to be downgraded by hand, which is the
+# difference between a channel and an incident.
+CHANNELS = {
+    'stable': 'trixie-stable',
+    'prerelease': 'trixie-prerelease',
+    'nightly': 'trixie-nightly',
+}
+
+# The order a person moves through them. Going backwards - leaving nightly for stable -
+# is legitimate and is the point of having channels, but it is a downgrade of *freshness*
+# and has to be an act, never a side effect of a check.
+CHANNEL_ORDER = ('stable', 'prerelease', 'nightly')
+
+# What each one's version number is allowed to contain. Checked before anything is
+# offered to a machine, so a mislabelled publish is caught by the updater rather than by
+# whoever notices their desktop moved channel on its own.
+PRERELEASE_MARKERS = ('~rc', '~pre', '~beta', '~alpha')
+
+
+def channel_of_suite(suite):
+    """Which channel a suite is, or '' when Mori publishes no channel there.
+
+    The suite is the fact and the channel is its name: a machine's apt source says which
+    index it reads, and nothing a machine remembers about its own channel could be more
+    true than that.
+    """
+    for channel, published in CHANNELS.items():
+        if suite == published:
+            return channel
+    return ''
+
+
+def suite_of_channel(channel):
+    """The suite a channel publishes to, or '' for a name Mori does not use."""
+    return CHANNELS.get(channel, '')
+
+
+def version_kind(version):
+    """'prerelease' or 'release', by what the version string itself says.
+
+    Only the shape is judged here; ordering is dpkg's job, through version_newer().
+    """
+    if any(marker in version for marker in PRERELEASE_MARKERS):
+        return 'prerelease'
+    return 'release'
+
+
+def channel_refusal(channel, version):
+    """Why this version may not be published on this channel, or '' when it may.
+
+    A stable channel holding a `~rc` version means the release that people are told is
+    out is not out; a prerelease channel holding a plain version means the final release
+    was pushed into the candidate suite, and every candidate machine would then sit on
+    it while it waits for a version that supersedes it - which nothing does, because it
+    *is* that version.
+    """
+    kind = version_kind(version)
+    if channel == 'stable' and kind == 'prerelease':
+        return ('the stable channel was published version %s, which is a pre-release. '
+                'Publish it on prerelease, or release it as %s.'
+                % (version, version.split('~', 1)[0]))
+    if channel == 'prerelease' and kind == 'release':
+        return ('the prerelease channel was published version %s, which carries no '
+                'pre-release marker. A candidate is written %s~rc1; a final release '
+                'belongs on stable.' % (version, version))
+    return ''
+
 # apt must not stop to ask. A terminal is not attached and nothing reads a
 # question, so the frontend is told to fail instead.
 CHILD_ENV = {
@@ -156,6 +240,12 @@ class Config:
         # here rather than inferring it, so an index that arrives for another
         # architecture is refused instead of installed.
         'suite': 'trixie-nightly',
+        # The channel the suite belongs to, named so a person can be told which of
+        # Mori's channels this machine follows without being shown a suite name. It is
+        # derived from `suite' when unset, and refused when it contradicts it: two
+        # settings that can disagree about one fact is how a machine ends up believing it
+        # is on stable while it is downloading nightly.
+        'channel': '',
         'architecture': 'amd64',
         'component': 'main',
         'origin': 'Mori OS',
@@ -206,6 +296,34 @@ class Config:
             self.values.update(loaded)
         if overrides:
             self.values.update(overrides)
+        self._settle_channel()
+
+    def _settle_channel(self):
+        """Make `channel' and `suite' one fact rather than two that can drift.
+
+        Empty means derived, which is the shipped state: /etc/mori-update/config.json
+        names a suite and the channel is whatever Mori publishes there. A named channel
+        is allowed as an explicit statement, and refused when the suite says otherwise,
+        because a machine that believes it is on stable while it reads nightly would
+        report itself as one thing and install another.
+        """
+        suite = str(self.values.get('suite') or '')
+        named = str(self.values.get('channel') or '')
+        from_suite = channel_of_suite(suite)
+        if not named:
+            self.values['channel'] = from_suite
+            return
+        if named not in CHANNELS:
+            raise Failure('config channel %r is not one Mori publishes (%s)'
+                          % (named, ', '.join(CHANNEL_ORDER)))
+        if from_suite and CHANNELS[named] != suite:
+            raise Failure('config says channel %r, which is suite %s, but suite is %r. '
+                          'One of the two is wrong, and which updates this machine '
+                          'installs depends on it.'
+                          % (named, CHANNELS[named], suite))
+        if not from_suite:
+            raise Failure('config says channel %r but suite %r is not a suite Mori '
+                          'publishes a channel for' % (named, suite))
 
     def __getitem__(self, key):
         return self.values[key]
@@ -953,12 +1071,51 @@ def prune(config):
         shutil.rmtree(os.path.join(config['retain_dir'], old), ignore_errors=True)
 
 
+def channel_conflict(config, metadata):
+    """Why this verified index must not be used on this machine, or '' when it may.
+
+    The suite in the apt source picks which index is read, and the index names its own
+    channel. If they disagree, a machine following one of Mori's channels is being handed
+    another one's packages - a stable machine offered a nightly build, or a final release
+    published where candidates are read. The signature proves *who* published the index,
+    not that it is the channel this machine asked for, so the machine has to make that
+    judgement itself, and then stop.
+
+    One rule with two callers: `status' shows it as a blocked answer, and `apply' treats it
+    as a reason not to touch the system. A check that only the reporting path ran would stop
+    the desktop page and let a command line through.
+    """
+    machine = config['channel']
+    if not machine:
+        # A suite Mori publishes no channel for. There is no promise to contradict, and
+        # inventing one here would block a machine over a fact it cannot have got wrong.
+        return ''
+    info = release_summary(metadata)
+    offered = info.get('channel', '')
+    if offered and offered != machine:
+        return ('this machine follows the %s channel (suite %s), and %s publishes %s. '
+                'Either the wrong suite is configured in %s or the release was published '
+                'to the wrong channel.'
+                % (machine, config['suite'], metadata.source.url, offered,
+                   config['sources']))
+    version = info.get('version', '')
+    if version:
+        return channel_refusal(machine, version)
+    return ''
+
+
 def status_payload(config):
     """What a desktop, a health check or a person asks for."""
     payload = {
         'time': now(),
         'status': 'error',
         'suite': config['suite'],
+        # The channel is stated apart from the suite because they are two different
+        # sentences. The suite is where the packages come from; the channel is what Mori
+        # promises about them, and it is the one a person chooses. Empty means the
+        # configured suite is not one Mori publishes a channel for, which the desktop has
+        # to be able to say rather than show as a blank.
+        'channel': config['channel'],
         'architecture': config['architecture'],
         'keyring': config['keyring'],
         'keyring_present': os.path.exists(config['keyring']),
@@ -1000,6 +1157,19 @@ def status_payload(config):
     payload['archive'] = metadata.source.url
     payload['index_sha256'] = metadata.packages_sha
     payload['release'] = release_summary(metadata)
+    # The rule itself lives in channel_conflict(), because `apply' has to run the same one
+    # and a check only the reporting path made would stop the Settings page and let a
+    # command line install another channel's packages.
+    conflict = channel_conflict(config, metadata)
+    if conflict:
+        payload['status'] = 'blocked'
+        payload['notes'].append(conflict + ' Nothing was offered.')
+    elif config['channel'] and not payload['release'].get('channel'):
+        # Not a refusal: an unnamed channel cannot be contradicted, so the machine reports
+        # what it follows and says the index did not confirm it.
+        payload['notes'].append(
+            'the index at %s names no channel, so this machine cannot confirm it is '
+            'reading the %s one' % (metadata.source.url, config['channel']))
     payload['behind'] = behind_set(metadata, have)
     # A database that will not answer is itself something the person has to be told,
     # and it must not arrive as a traceback out of a status command.
@@ -1094,6 +1264,9 @@ def command_status(config, args):
         print('key:         %s (signed by %s)' % (payload['fingerprint'] or 'unknown',
                                                   payload['signer'] or 'nothing'))
         print('suite:       %s / %s' % (payload['suite'], payload['architecture']))
+        print('channel:     %s' % (payload['channel']
+                                   or 'none: suite %s is not one Mori publishes'
+                                   % payload['suite']))
         release = payload['release']
         if release.get('version'):
             print('release:     %s%s' % (release['version'],
@@ -1130,9 +1303,9 @@ def command_check(config, args):
         return EXIT_OK
     if payload['status'] == 'available':
         release = payload['release']
-        print('%d update(s) offered by %s, %s:' % (len(payload['pending']),
-                                                   payload['archive'],
-                                                   format_bytes(payload['bytes'])))
+        print('%d update(s) offered by %s, %s, channel %s:'
+              % (len(payload['pending']), payload['archive'],
+                 format_bytes(payload['bytes']), payload['channel'] or 'unlabelled'))
         if release.get('version'):
             print('  release: %s%s' % (release['version'],
                                        ' (%s)' % release['name']
@@ -1159,6 +1332,37 @@ def format_bytes(count):
     return '%d B' % count
 
 
+def command_channels(config, args):
+    """Which release channel this machine follows, and what the others are.
+
+    Read-only on purpose. Moving a machine between channels means changing the Suites: field
+    of an apt source that the mori-archive-keyring package owns, and an updater that rewrote
+    that file behind a person's back would silently change which promise their system is
+    covered by - the stable machine that starts receiving nightly builds does not announce
+    itself. So this says what the machine is on, what the alternatives are, and what has to
+    be edited to move; the decision stays with whoever installs the keyring that does it.
+    """
+    print('this machine   %s' % (config['channel']
+                                 or 'no channel: suite %s is not one Mori publishes'
+                                 % config['suite']))
+    print('suite          %s' % config['suite'])
+    print('')
+    print('%-15s %-19s %s' % ('channel', 'suite', 'what it carries'))
+    for name in CHANNEL_ORDER:
+        mark = '*' if name == config['channel'] else ' '
+        print('%-15s %-19s %s' % (mark + ' ' + name, CHANNELS[name],
+                                  'published releases only' if name == 'stable' else
+                                  'release candidates of the next release'
+                                  if name == 'prerelease' else
+                                  'every merged change, built on schedule'))
+    print('')
+    print('Following another one means editing Suites: in %s, which the'
+          % config['sources'])
+    print('mori-archive-keyring package installs; moving a machine is that package\'s')
+    print('decision, not this one\'s.')
+    return EXIT_OK
+
+
 def command_verify(config, args):
     """Proves the metadata chain, and says what each step actually checked."""
     sources = sources_from(config['sources'], config)
@@ -1179,6 +1383,7 @@ def command_verify(config, args):
         print('ship key     %s' % (read_name(config['keyid_file']) or 'unrecorded'))
         print('archive      %s' % source.url)
         print('suite        %s main binary-%s' % (source.suite, config['architecture']))
+        print('channel      %s' % (config['channel'] or 'unpublished suite'))
         print('index        %s sha256 %s (verified against the signed Release)'
               % (metadata.path, metadata.packages_sha))
         print('packages     %d offered, %d for %s'
@@ -1305,6 +1510,13 @@ def command_apply(config, args):
         raise Blocked('apply changes the system. Re-run with --yes.')
     with exclusive_lock(config['lock']):
         metadata, pending, have, notes = plan_upgrade(config)
+        # The same rule the desktop reads, enforced here as well: a blocked status page does
+        # not stop `mori-update apply --yes', and installing another channel's packages is
+        # the damage this whole check exists to prevent, so it is refused before apt is
+        # asked for anything and before the lock has done more than read the index.
+        conflict = channel_conflict(config, metadata)
+        if conflict:
+            raise Blocked('%s Nothing was downloaded or installed.' % conflict)
         if not pending and not args.only:
             print('Nothing to do: %s offers no newer package for %s.'
                   % (metadata.source.url, config['suite']))
@@ -1583,6 +1795,7 @@ def build_parser():
             ('check', 'refresh from the archive and report'),
             ('run', 'what the timer calls: refresh, verify, record'),
             ('verify', 'show the metadata trust chain'),
+            ('channels', 'which release channel this machine follows'),
             ('apply', 'download and install the pending set'),
             ('history', 'list what has been applied'),
             ('rollback', 'put a recorded set back'),
@@ -1629,6 +1842,7 @@ def main(argv=None):
         'check': command_check,
         'run': command_run,
         'verify': command_verify,
+        'channels': command_channels,
         'apply': command_apply,
         'history': command_history,
         'rollback': command_rollback,

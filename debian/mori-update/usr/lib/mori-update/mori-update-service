@@ -67,6 +67,24 @@ POLKIT_BROKEN = 'broken'        # there is one, and the question did not reach i
 # agent - which on a Mori desktop is the dialog mori-core's polkit-agent shows.
 POLKIT_ALLOW_UI = 1
 
+# Mori's release channels, and the suite each one is published to. The updater program owns
+# this list (usr/sbin/mori-update, CHANNELS); the copy here exists because the service reads
+# a status file written by an *installed* updater, which may be older than this service and
+# may have written no channel at all. Deriving it from the suite is the difference between
+# the page saying "nightly" and the page saying nothing on a machine that is on nightly.
+CHANNELS = {
+    'stable': 'trixie-stable',
+    'prerelease': 'trixie-prerelease',
+    'nightly': 'trixie-nightly',
+}
+
+
+def channel_of_suite(suite):
+    for name, published in CHANNELS.items():
+        if suite == published:
+            return name
+    return ''
+
 # The states Mori Settings draws. "" means nothing has been read yet, which is a
 # reason for the page to ask, not a state the updater itself reports.
 STATES = ('', 'checking', 'up-to-date', 'available', 'updating', 'restart', 'error')
@@ -158,6 +176,7 @@ class Updater:
         self.last_check = ''
         self.archive = ''
         self.suite = ''
+        self.channel = ''
         self.architecture = ''
         self.fingerprint = ''
         self.signer = ''
@@ -253,6 +272,9 @@ class Updater:
         self.last_check = str(payload.get('time', ''))
         self.archive = str(payload.get('archive', ''))
         self.suite = str(payload.get('suite', ''))
+        # The updater knows its own channel; an updater from before it did still knows its
+        # suite, and a suite is a channel. Empty only for a suite Mori publishes nothing to.
+        self.channel = str(payload.get('channel', '') or channel_of_suite(self.suite))
         self.architecture = str(payload.get('architecture', ''))
         self.fingerprint = str(payload.get('fingerprint', ''))
         self.signer = str(payload.get('signer', ''))
@@ -592,7 +614,7 @@ class SoftwareUpdateInterface(InterfaceTemplate):
     def connect_signals(self):
         super().connect_signals()
         for name in ('State', 'Pending', 'Phase', 'Progress', 'CanCancel', 'Error',
-                     'LastCheck', 'Archive', 'Suite', 'Architecture', 'Fingerprint',
+                     'LastCheck', 'Archive', 'Suite', 'Channel', 'Architecture', 'Fingerprint',
                      'Signer', 'KeyExpires', 'Bytes', 'Product', 'Version',
                      'UpdaterVersion', 'IndexSha256', 'RestartNeeded', 'Automatic',
                      'History', 'Recovery', 'Release', 'PendingDetails',
@@ -634,6 +656,18 @@ class SoftwareUpdateInterface(InterfaceTemplate):
     @property
     def Suite(self) -> Str:
         return self.implementation.suite
+
+    @property
+    def Channel(self) -> Str:
+        """Which of Mori's channels this machine follows.
+
+        Not the same sentence as the release property's channel, which is what the archive
+        the machine last read called itself: the two differ the moment someone points a
+        stable machine at a nightly index, and the page has to be able to tell that apart
+        from being on nightly in the first place. '' when the configured suite is not one
+        Mori publishes a channel to.
+        """
+        return self.implementation.channel
 
     @property
     def Architecture(self) -> Str:

@@ -112,7 +112,7 @@ def main():
                    'Bytes', 'Product', 'Version', 'UpdaterVersion', 'IndexSha256',
                    'RestartNeeded', 'Automatic', 'History', 'Recovery',
                    'Release', 'PendingDetails', 'SecurityCount', 'Behind', 'Broken',
-                   'BrokenUnknown'):
+                   'BrokenUnknown', 'Channel'):
         # Attribute order is the bus's business, not ours: GDBus writes type before
         # name and dasbus writes it the other way round.
         check(re.search(r'<property[^>]*\bname="%s"' % member, xml) is not None,
@@ -187,6 +187,12 @@ def read_only(proxy, properties):
     check(proxy.Archive == base['archive'] and proxy.Suite == base['suite']
           and proxy.Architecture == base['architecture'],
           'the page can say which archive and suite the update comes from')
+    # The channel the machine is on, and the channel the index called itself, are two
+    # different answers and the page has to be able to show both: they disagree the moment
+    # someone points a machine at another channel's suite.
+    check(proxy.Channel == 'nightly', 'the page is told which channel this machine follows')
+    check(dict(proxy.Release).get('channel') == 'nightly',
+          'and which channel the offered release says it is')
     check(proxy.Fingerprint == base['fingerprint'] and proxy.Signer == base['signer'],
           'the key fingerprint and the signing key id come from the verified check')
     check(proxy.KeyExpires == base['key_expires'] and proxy.IndexSha256 == base['index_sha256'],
