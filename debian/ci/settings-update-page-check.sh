@@ -87,6 +87,7 @@ for needle in \
     /org/mori/Services/SoftwareUpdate \
     org.mori.Services.SoftwareUpdate \
     PendingDetails SecurityCount Behind Broken RestartNeeded IndexSha256
+    Channel Notes
 do
   if grep -aqF -- "$needle" "$bin"; then ok "names $needle"; else bad "does not name $needle"; fi
 done
@@ -99,6 +100,7 @@ for needle in \
     softwareupdate:release:security softwareupdate:release:silent softwareupdate:release:size \
     softwareupdate:archive:key softwareupdate:archive:updater softwareupdate:autoSwitch \
     softwareupdate:broken softwareupdate:recovery:text softwareupdate:history softwareupdate:list
+    softwareupdate:blocked softwareupdate:blocked:reasons
 do
   if grep -aqF -- "$needle" "$bin"; then ok "names $needle"; else bad "does not name $needle"; fi
 done

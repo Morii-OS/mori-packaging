@@ -87,7 +87,13 @@ def channel_of_suite(suite):
 
 # The states Mori Settings draws. "" means nothing has been read yet, which is a
 # reason for the page to ask, not a state the updater itself reports.
-STATES = ('', 'checking', 'up-to-date', 'available', 'updating', 'restart', 'error')
+#
+# 'blocked' is the updater's exit status 2 and the status file's blocked: an update exists and
+# something is stopping this machine from taking it - not enough free space, an index naming a
+# channel this machine does not follow, a package dpkg left half-configured. It is kept apart
+# from 'error', which means the archive could not be read at all, because the two need different
+# sentences: one tells a person to free some space, the other tells them the check failed.
+STATES = ('', 'checking', 'up-to-date', 'available', 'blocked', 'updating', 'restart', 'error')
 
 # The methods that change the system, and the polkit action each one consults. A
 # policy file of the same name is shipped with the package.
@@ -284,10 +290,15 @@ class Updater:
         # A check or an install in progress owns the state; the file must not
         # overwrite it with the answer from before it started.
         if self.state not in ('checking', 'updating'):
-            self.state = {'available': 'available', 'up-to-date': 'up-to-date'}.get(status, 'error') \
-                if status else ''
-            if status in ('blocked', 'error', 'no-archive'):
+            self.state = {'available': 'available', 'up-to-date': 'up-to-date',
+                          'blocked': 'blocked'}.get(status, 'error') if status else ''
+            if status in ('error', 'no-archive'):
                 self.error = '\n'.join(self.notes) or 'the archive gave no usable answer'
+            elif status == 'blocked':
+                # Refused and told-why, which is not a fault to diagnose. The reasons live in
+                # Notes so a page can say "there is no room on this disk" as its own state
+                # instead of the same word it uses for an archive it could not reach.
+                self.error = ''
             elif status in ('available', 'up-to-date'):
                 self.error = ''
         return True
@@ -552,7 +563,20 @@ class Updater:
             self.read_status()
             if name == 'apply':
                 self.read_history()
-            if code == 0 or (name == 'check' and code in (0, 2) and self.state != 'error'):
+            if code == 2:
+                # Exit status 2 is the updater's own answer for "I refused, and this is why":
+                # no room on the disk, an index naming a channel this machine does not follow, a
+                # package database holding a half-configured set. Nothing is broken and there is
+                # no failure to diagnose, so the state says refused and the sentence the refusal
+                # printed becomes one of the Notes rather than an Error.
+                reason = [line[len('mori-update: '):] for line in output
+                          if line.startswith('mori-update: ')]
+                self.state = 'blocked'
+                self.error = ''
+                for line in reason:
+                    if line not in self.notes:
+                        self.notes.append(line)
+            elif code == 0 or (name == 'check' and self.state != 'error'):
                 if name == 'apply':
                     self.state = 'restart' if self.restart_needed else 'up-to-date'
                 self.error = ''
@@ -616,7 +640,7 @@ class SoftwareUpdateInterface(InterfaceTemplate):
         for name in ('State', 'Pending', 'Phase', 'Progress', 'CanCancel', 'Error',
                      'LastCheck', 'Archive', 'Suite', 'Channel', 'Architecture', 'Fingerprint',
                      'Signer', 'KeyExpires', 'Bytes', 'Product', 'Version',
-                     'UpdaterVersion', 'IndexSha256', 'RestartNeeded', 'Automatic',
+                     'UpdaterVersion', 'IndexSha256', 'RestartNeeded', 'Automatic', 'Notes',
                      'History', 'Recovery', 'Release', 'PendingDetails',
                      'SecurityCount', 'Behind', 'Broken', 'BrokenUnknown'):
             self.watch_property(name, self.implementation.changed)
@@ -644,6 +668,14 @@ class SoftwareUpdateInterface(InterfaceTemplate):
     @property
     def Error(self) -> Str:
         return self.implementation.error
+
+    # Why an update is not possible right now, in the updater's words: not enough free space,
+    # an index naming another channel, a set dpkg left half-configured. Empty when nothing is
+    # refusing. A page shows these beside a blocked state; Error is reserved for a check that
+    # could not be completed, which is a different thing to tell a person.
+    @property
+    def Notes(self) -> List[Str]:
+        return self.implementation.notes
 
     @property
     def LastCheck(self) -> Str:

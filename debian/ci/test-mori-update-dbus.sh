@@ -217,6 +217,12 @@ case "\$cmd" in
     exit 0 ;;
   apply)
     echo "apply --yes" >> "\$CALLS"
+    if [ -e "\$FIX/block-apply" ]; then
+      # The updater refusing on its own contract: exit 2, one sentence saying why, and no
+      # write of any kind. What the service does with that is what is being proved.
+      echo "mori-update: there is not enough free space for this update (the 1.0 GiB download plus the 1.0 GiB copy kept for rollback, on the filesystem holding $scratch/var/cache/apt/archives: needs 1.1 GiB free, 40.0 MiB is free). Nothing was downloaded or installed." >&2
+      exit 2
+    fi
     echo "Downloading 3 package(s) from $archive"
     while [ -e "\$FIX/slow" ]; do sleep 0.1; done
     echo "Installing 3 package(s)"

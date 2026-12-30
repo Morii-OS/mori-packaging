@@ -112,7 +112,7 @@ def main():
                    'Bytes', 'Product', 'Version', 'UpdaterVersion', 'IndexSha256',
                    'RestartNeeded', 'Automatic', 'History', 'Recovery',
                    'Release', 'PendingDetails', 'SecurityCount', 'Behind', 'Broken',
-                   'BrokenUnknown', 'Channel'):
+                   'BrokenUnknown', 'Channel', 'Notes'):
         # Attribute order is the bus's business, not ours: GDBus writes type before
         # name and dasbus writes it the other way round.
         check(re.search(r'<property[^>]*\bname="%s"' % member, xml) is not None,
@@ -125,6 +125,7 @@ def main():
         read_only(proxy, properties)
         drives_updater(proxy)
         authorise(proxy)
+        blocked_by_the_updater(proxy)
     elif scenario == 'unprivileged':
         refuses(proxy)
     elif scenario == 'polkit-deny':
@@ -221,13 +222,17 @@ def read_only(proxy, properties):
     check(proxy.State == 'up-to-date', 'refresh picks up a status file the timer rewrote')
     check(proxy.Pending == [], 'a system with nothing pending shows an empty list')
 
-    # And a status file that reports a refusal is not shown as "up to date".
+    # And a status file that reports a refusal is not shown as "up to date". It is also not an
+    # error: nothing failed, the updater declined and said why, and the reason has to arrive as
+    # something a page can put under a button rather than as a fault to diagnose.
     write_status(dict(base, status='blocked', notes=['the archive is not signed by the key']))
     proxy.Refresh()
     time.sleep(0.4)
     proxy.Refresh()
-    check(proxy.State == 'error', 'a blocked check is reported as an error, not as up to date')
-    check(says('not signed', proxy.Error), 'the updater\'s own reason reaches the page')
+    check(proxy.State == 'blocked', 'a blocked check is refused rather than shown as up to date')
+    check(any(says('not signed', note) for note in proxy.Notes),
+          'the updater\'s own reason reaches the page as a note')
+    check(proxy.Error == '', 'a refusal is not reported as a failure of the check')
 
     # The 1.1 updater writes a status file with none of these keys, and the 1.2 service
     # has to read it without inventing anything: an installed system gets its updates
@@ -361,6 +366,47 @@ def authorise(proxy):
               'the refusal says why: dpkg would be left for a person to finish')
     os.remove(marker)
     wait_for(proxy, 'State', lambda value: value in ('up-to-date', 'error'), limit=40)
+
+
+def blocked_by_the_updater(proxy):
+    """The updater refused, so the service says refused - not broken, not up to date.
+
+    Exit status 2 is mori-update's own contract for "I stopped and here is the reason": no room
+    on the disk, an index naming a channel this machine does not follow. A page that showed that
+    as an error sends a person to look for a fault that does not exist, and a page that showed it
+    as up to date hides an update that will not happen.
+    """
+    before = len(history_lines())
+    write_status(dict(fixture('status.json'), status='available'))
+    # An install earlier in this scenario left the marker; this is about whether *this* run
+    # put anything on the system, so start from a state where nothing has.
+    applied = os.path.join(SCRATCH, 'var/lib/mori-update/applied')
+    if os.path.exists(applied):
+        os.remove(applied)
+    marker = os.path.join(SCRATCH, 'fixture', 'block-apply')
+    with open(marker, 'w', encoding='utf-8') as handle:
+        handle.write('block-apply')
+    try:
+        proxy.Update()
+    except DBusError as error:
+        bad('a refused install came back as a D-Bus error: %s' % error)
+        return
+    got, state = wait_for(proxy, 'State', lambda value: value in ('blocked', 'error'), limit=40)
+    check(got and state == 'blocked',
+          'a refusal by the updater is shown as blocked, not as an error (saw %s)' % state)
+    check(any(says('free space', note) for note in proxy.Notes),
+          'the updater\'s reason for refusing reaches the page as a note')
+    check(proxy.Error == '', 'a refusal leaves no error to diagnose')
+    check(not os.path.exists(applied), 'the refused install installed nothing')
+    check(len(history_lines()) == before,
+          'a run that installed nothing wrote no history record')
+    os.remove(marker)
+    write_status(fixture('status.json'))
+    proxy.Refresh()
+    got, state = wait_for(proxy, 'State', lambda value: value == 'available', limit=20)
+    check(got, 'the refusal is gone once the archive answers again, rather than sticking')
+    check(proxy.State == 'available' and proxy.Error == '',
+          'a normal check leaves nothing refused and nothing wrong')
 
 
 def refuses(proxy):
