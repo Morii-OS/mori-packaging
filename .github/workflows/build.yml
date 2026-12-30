@@ -77,6 +77,13 @@ jobs:
       - name: Check no build or publish path points at Cutefish infrastructure
         run: debian/ci/identity-scan.sh
 
+      # A `#' written inside a Depends continuation is a package name to dpkg, and the build
+      # job is a hundred minutes deep when it finds out: run 52703595791 lost the whole 1.4
+      # package set to five documentation lines in the desktop metapackage. This reads every
+      # relationship field in all 28 control files in seconds.
+      - name: Check every control field parses
+        run: debian/ci/control-syntax-check.sh
+
   # The release security gate, as one job that says what it ran and what it could not.
   #
   # Every requirement Phase 2 names - APT signature verification, checksum and metadata

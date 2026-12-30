@@ -63,6 +63,7 @@ gates=(
   "secrets|clone|no secret key or credential anywhere in the tree|debian/ci/secret-scan.sh"
   "identity|clone|no build or publish path fetches from or writes to Cutefish infrastructure|debian/ci/identity-scan.sh"
   "rename-metadata|clone|renamed packages still own the files their .install files name|debian/ci/rename-static-check.sh"
+  "control-fields|clone|every relationship field in every control file is something dpkg can parse|debian/ci/control-syntax-check.sh"
   "release-identity|clone|versions, changelogs, release metadata and the AMD64-only architecture rule|debian/ci/check-versions.sh"
   "security-config|clone|polkit, D-Bus, systemd and file-ownership configuration as shipped|debian/ci/security-config-check.sh"
   "updater-files|clone|the updater package installs the files it claims, at the modes it claims|debian/mori-update/tools/check-shipped.py"
