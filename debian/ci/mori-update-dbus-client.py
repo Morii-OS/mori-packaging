@@ -131,6 +131,10 @@ def main():
         refused_by_polkit(proxy)
     elif scenario == 'polkit-grant':
         granted_by_polkit(proxy)
+    elif scenario == 'polkit-challenge':
+        challenged_by_polkit(proxy)
+    elif scenario == 'polkit-broken':
+        broken_authority(proxy)
     else:
         bad('unknown scenario %s' % scenario)
 
@@ -393,6 +397,15 @@ def refused_by_polkit(proxy):
           'a refused install installed nothing even as root')
 
 
+def asked():
+    """What the authority was actually asked, line per question."""
+    path = os.path.join(SCRATCH, 'polkit-asked')
+    if not os.path.exists(path):
+        return ''
+    with open(path, encoding='utf-8') as handle:
+        return handle.read()
+
+
 def granted_by_polkit(proxy):
     """polkit says yes for a caller that is not root, and the work is done."""
     proxy.Update()
@@ -400,6 +413,72 @@ def granted_by_polkit(proxy):
     check(got, 'a caller polkit trusts can install the pending set')
     check(os.path.exists(os.path.join(SCRATCH, 'var/lib/mori-update/applied')),
           'the install ran through the updater rather than being reported only')
+
+    # The sentence behind those two lines: was the question a well-formed
+    # CheckAuthorization, and was it about the person who asked? Mori 1.3 called it with
+    # three arguments to a five-argument method, so dasbus raised before the message left,
+    # and the desktop reported an absent polkit to a user on a machine that had one.
+    lines = [line for line in asked().splitlines() if line.strip()]
+    check(bool(lines), 'the service put a question to the authority')
+    check(all('cancel=-' not in line and 'pid=-' not in line for line in lines),
+          'each question carried a unix-process subject with a pid in it')
+    check(all('details=0' in line and "cancel=''" in line for line in lines),
+          'and the details and cancellation arguments the signature asks for')
+    check(all('flags=1' in line for line in lines),
+          'the question allowed an authentication agent to be used')
+    check(any('org.mori.services.softwareupdate.install' in line for line in lines),
+          'the action asked about is the one the install policy names')
+    # The subject is the caller's process. Asking about the service's own pid would make
+    # every check answer "root", which is the failure this whole path exists to avoid.
+    pids = {line.split('pid=')[1].split()[0] for line in lines if 'pid=' in line}
+    check(pids == {str(os.getpid())},
+          'the subject was the calling process, not the service\'s own')
+
+
+def challenged_by_polkit(proxy):
+    """The authority wants a password nobody was asked for. That is not a refusal.
+
+    It is the answer an installed Mori desktop gives when mori-core's agent is not
+    registered for the session, and the person has to be able to tell it apart from a
+    policy that says no - one is fixed by authenticating, the other is not fixed.
+    """
+    for name in ('Update', 'Restart'):
+        try:
+            getattr(proxy, name)()
+            bad('%s() went ahead while authentication was outstanding' % name)
+        except DBusError as error:
+            text = str(error)
+            check(NOT_AUTHORIZED in getattr(error, 'dbus_name', ''),
+                  '%s() without an answer reports %s' % (name, NOT_AUTHORIZED))
+            check(says('password', text), '%s() says a password is what is missing' % name)
+            check(not says('no polkit authority', text),
+                  '%s() does not blame an authority that was there' % name)
+    check(not os.path.exists(os.path.join(SCRATCH, 'var/lib/mori-update/applied')),
+          'an unauthenticated install installed nothing')
+    check(not says('reboot', calls_file()), 'and an unauthenticated restart did not reboot')
+
+
+def broken_authority(proxy):
+    """The authority is there and said something else than yes or no.
+
+    Mori 1.3 reported any failure as an absent polkit and then fell back to the service's
+    own uid, which is root, which let an ordinary user through in exactly the case where the
+    check could not be completed. A broken answer is its own answer now, and it is not a yes.
+    """
+    for name in ('Update', 'Restart'):
+        try:
+            getattr(proxy, name)()
+            bad('%s() was allowed on a failed authorisation' % name)
+        except DBusError as error:
+            text = str(error)
+            check(NOT_AUTHORIZED in getattr(error, 'dbus_name', ''),
+                  '%s() on a failed check reports %s' % (name, NOT_AUTHORIZED))
+            check(says('failed to answer', text), '%s() says the check failed' % name)
+            check(not says('no polkit authority', text),
+                  '%s() does not invent an absent authority' % name)
+    check(not os.path.exists(os.path.join(SCRATCH, 'var/lib/mori-update/applied')),
+          'a failed authorisation installed nothing')
+    check(not says('reboot', calls_file()), 'and nothing was rebooted')
 
 
 if __name__ == '__main__':

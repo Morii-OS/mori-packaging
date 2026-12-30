@@ -20,6 +20,8 @@ system bus and answers with what the updater already knows. Three rules shape it
                         caller's rights are its own. Without polkit on the bus only
                         uid 0 gets through; an updater that waved callers past a
                         missing authorisation helper would have no authorisation.
+                        Who is asked, and how, is polkit's own interface and not a
+                        thing this file may invent - see polkit_verdict().
 
 The work is done by running /usr/sbin/mori-update rather than by importing it. The
 updater is one script whose engine debian/ci/test-mori-update.sh exercises against
@@ -52,6 +54,18 @@ DBUS_SERVICE = 'org.freedesktop.DBus'
 DBUS_PATH = '/org/freedesktop/DBus'
 POLKIT_SERVICE = 'org.freedesktop.PolicyKit1'
 POLKIT_PATH = '/org/freedesktop/PolicyKit1/Authority'
+
+# What the authority's answer turned out to be. Five, because "no" and "I could not ask"
+# are different sentences and Mori 1.3 said the second one whenever it meant the first.
+POLKIT_ALLOWED = 'allowed'      # yes
+POLKIT_DENIED = 'denied'        # no, and no password would change that
+POLKIT_CHALLENGE = 'challenge'  # no, not until somebody authenticates
+POLKIT_ABSENT = 'absent'        # there is no authority on this bus to ask
+POLKIT_BROKEN = 'broken'        # there is one, and the question did not reach it
+
+# POLKIT_CHECK_AUTHORIZATION_FLAG_ALLOW_UI: polkitd may ask a registered authentication
+# agent - which on a Mori desktop is the dialog mori-core's polkit-agent shows.
+POLKIT_ALLOW_UI = 1
 
 # The states Mori Settings draws. "" means nothing has been read yet, which is a
 # reason for the page to ask, not a state the updater itself reports.
@@ -92,23 +106,26 @@ def read_os_release(path):
     return out
 
 
-def process_start_time(pid):
-    """When a process began, in microseconds since boot.
+def process_start_ticks(pid):
+    """When a process began, in clock ticks since boot.
 
-    polkit wants a process identified by pid *and* start time, because a pid can be
-    reused and a stale start time would authorise the wrong process. This is the same
-    answer sd_pid_get_start_time gives, worked out from /proc: the kernel reports a
-    process start in clock ticks since boot, and /proc/uptime says how far the boot
-    has run.
+    polkit wants the 22nd field of /proc/<pid>/stat **as it is**, and compares it against
+    the same field it reads itself: it is the stale-process check, since a recycled pid
+    has a different value. The unit is the kernel's, not a duration anyone can read.
+
+    Mori 1.3 converted it to microseconds first, using /proc/uptime, and the number that
+    came out was a start time polkit had never seen: the authority answered
+
+        org.freedesktop.PolicyKit1.Error.Failed: process with PID 1234 has been replaced
+
+    for a live process, so every authorisation attempt by an unprivileged caller failed,
+    the failure was swallowed, and the desktop reported that polkit was not there. Measured
+    against a real polkitd: raw ticks accepted, microsecond conversions refused.
     """
     try:
-        with open('/proc/uptime', encoding='ascii') as handle:
-            uptime = float(handle.read().split()[0])
         with open('/proc/%d/stat' % pid, encoding='ascii', errors='replace') as handle:
             fields = handle.read().rsplit(') ', 1)[1].split()
-        ticks = int(fields[19])
-        hz = os.sysconf('SC_CLK_TCK') or 100
-        return int((uptime - ticks / float(hz)) * 1000000)
+        return int(fields[19])
     except (OSError, ValueError, IndexError):
         return 0
 
@@ -325,54 +342,137 @@ class Updater:
     # --- authorisation ---------------------------------------------------
 
     def caller_uid(self, sender):
-        """The uid of whoever called, asked of the bus rather than of the caller."""
-        if sender is None:
-            return os.getuid()
-        try:
-            return int(self.connection.get_proxy(DBUS_SERVICE, DBUS_PATH)
-                       .GetConnectionUnixUser(sender))
-        except Exception:                                   # noqa: BLE001 - see below
-            return os.getuid()
+        """The uid of whoever called, asked of the bus rather than of the caller.
 
-    def polkit_allows(self, sender, action):
-        """None if there is no polkit to ask, otherwise its answer.
-
-        The subject is the caller's process, which polkit turns into a session and an
-        active-local check; the service's own privileges are deliberately not the
-        question. A refusal is returned as False and is obeyed for root too, because
-        the shipped policy is what says who may do what.
+        None when the bus will not say. It is deliberately not os.getuid(): this service
+        runs as root, so answering a failed question with the service's own uid would
+        report every caller whose uid could not be read as root, and the one place that
+        answer is used is the fallback that lets root through without polkit.
         """
         if sender is None:
             return None
         try:
+            return int(self.connection.get_proxy(DBUS_SERVICE, DBUS_PATH)
+                       .GetConnectionUnixUser(sender))
+        except Exception:                                   # noqa: BLE001 - a bus that
+            return None                                     # cannot say is not a "yes"
+
+    def polkit_present(self):
+        """Whether there is an authority on this bus to ask. None if even that is unknown.
+
+        polkitd is bus-activated, so a name nothing owns yet is asked to start before it is
+        called absent. Only the bus can say whether the name is activatable at all: on a
+        container or a build chroot there is no polkitd and no service file, and
+        StartServiceByName answers ServiceUnknown, which is a real no rather than a bus that
+        would not talk. Failing to activate for any other reason is still a no here, because
+        the distinction only matters for what the person is told next, and "there is no
+        authority" is the truth either way.
+        """
+        try:
             dbus = self.connection.get_proxy(DBUS_SERVICE, DBUS_PATH)
-            pid = int(dbus.GetConnectionUnixProcessID(sender))
-            authority = self.connection.get_proxy(POLKIT_SERVICE, POLKIT_PATH)
-            # polkit's subject is a{sv}, so every value is a variant. Passing a plain
-            # int is a type error on the wire, which is exactly the failure that would
-            # leave the service answering "no polkit" and falling back to uid 0.
-            subject = ('unix-process', {'pid': Variant('u', pid),
-                                        'start-time': Variant('t', process_start_time(pid))})
-            verdict = authority.CheckAuthorization(subject, (action, {}), UInt32(0))
-        except Exception as error:                          # noqa: BLE001
-            if env('MORI_DBUS_DEBUG'):
-                with open(env('MORI_DBUS_DEBUG'), 'a', encoding='utf-8') as handle:
-                    handle.write('%r\n' % (error,))
+            if POLKIT_SERVICE in dbus.ListNames():
+                return True
+        except Exception:                                   # noqa: BLE001
             return None
         try:
-            return bool(verdict[0])
-        except (TypeError, IndexError):
+            dbus.StartServiceByName(POLKIT_SERVICE, UInt32(0))
+        except Exception:                                   # noqa: BLE001
+            return False
+        try:
+            return POLKIT_SERVICE in dbus.ListNames()
+        except Exception:                                   # noqa: BLE001
             return None
 
+    def polkit_verdict(self, sender, action):
+        """(state, detail): allowed, denied, challenged, absent or failed.
+
+        The subject is the caller's process, which polkit turns into a session and an
+        active-local check; the service's own privileges are deliberately not the question.
+
+        polkit's real signature is what this calls, and the argument count is the whole
+        story of the bug it fixes. Mori 1.3 passed the action as a struct and left out
+        `details` and `cancellation_id`:
+
+            CheckAuthorization(in (sa{sv}) subject, in s action_id, in a{ss} details,
+                               in u flags, in s cancellation_id, out (bba{ss}) result)
+
+        so dasbus raised TypeError - "Tuple mismatches value's number of elements" - before
+        the message reached polkit, every time, for every caller. The old code turned that
+        into None, which meant "there is no polkit", and the desktop told an ordinary user
+        on a machine with polkitd running that there was no authority on the bus and the
+        operation needs root. The authority was there and was never asked.
+
+        So the cases that used to collapse into one are kept apart now: polkit absent,
+        polkit present but the call broken, and polkit answering no.
+        """
+        if sender is None:
+            return (POLKIT_ABSENT, 'the call came from inside the service')
+        present = self.polkit_present()
+        if not present:
+            if present is None:
+                return (POLKIT_BROKEN, 'the bus would not say whether %s is there'
+                        % POLKIT_SERVICE)
+            return (POLKIT_ABSENT, 'no %s on this bus' % POLKIT_SERVICE)
+        try:
+            pid = int(self.connection.get_proxy(DBUS_SERVICE, DBUS_PATH)
+                      .GetConnectionUnixProcessID(sender))
+        except Exception as error:                          # noqa: BLE001
+            return (POLKIT_BROKEN, 'the bus would not name the calling process: %s'
+                    % (str(error).strip() or type(error).__name__))
+        try:
+            authority = self.connection.get_proxy(POLKIT_SERVICE, POLKIT_PATH)
+            # The subject is (s, a{sv}): a kind and its keys, and only the a{sv} values are
+            # Variants. polkit checks their types on arrival - a plain Python int lands as
+            # int32 and is refused with "Value for key 'pid' found but is of type i and type
+            # u was expected" - so both numbers carry an explicit type. Everything else is a
+            # plain Python value, because dasbus builds the message from polkit's own
+            # signature and a GLib.Variant handed to an a{ss} argument fails inside dasbus
+            # before the message is sent. Measured against a real polkitd; the flags are
+            # POLKIT_CHECK_AUTHORIZATION_FLAG_ALLOW_UI and the cancellation id is empty.
+            subject = ('unix-process', {'pid': Variant('u', pid),
+                                         'start-time': Variant('t', process_start_ticks(pid))})
+            verdict = authority.CheckAuthorization(subject, action, {},
+                                                   UInt32(POLKIT_ALLOW_UI), '')
+        except Exception as error:                          # noqa: BLE001
+            return (POLKIT_BROKEN, str(error).strip() or type(error).__name__)
+        try:
+            authorized, challenge = bool(verdict[0]), bool(verdict[1])
+        except (TypeError, IndexError, KeyError):
+            return (POLKIT_BROKEN, 'the authority answered %r' % (verdict,))
+        if authorized:
+            return (POLKIT_ALLOWED, '')
+        # is_challenge means the action needs a password and polkit could not get one: no
+        # agent is registered for this session, or the person dismissed the dialog. Saying
+        # "refused" would be wrong - nobody refused, nobody was asked.
+        if challenge:
+            return (POLKIT_CHALLENGE, 'no authentication agent answered for this session')
+        return (POLKIT_DENIED, 'the policy for %s does not allow it' % action)
+
     def authorize(self, action, sender):
-        allowed = self.polkit_allows(sender, ACTIONS[action])
-        if allowed is True:
+        """Let the caller through, or raise Denied saying which wall was hit."""
+        state, detail = self.polkit_verdict(sender, ACTIONS[action])
+        if state == POLKIT_ALLOWED:
             return
-        if allowed is False:
-            raise Denied('%s was refused for this user' % ACTIONS[action])
-        if self.caller_uid(sender) == 0:
+        if env('MORI_DBUS_DEBUG'):
+            with open(env('MORI_DBUS_DEBUG'), 'a', encoding='utf-8') as handle:
+                handle.write('%s: %s %s\n' % (ACTIONS[action], state, detail))
+        if state == POLKIT_DENIED:
+            raise Denied('%s was refused: %s' % (ACTIONS[action], detail))
+        if state == POLKIT_CHALLENGE:
+            raise Denied('%s needs an administrator password: %s' % (ACTIONS[action], detail))
+        if state == POLKIT_BROKEN:
+            # polkit is there and was not understood. Failing open to the uid-0 rule would
+            # be the 1.3 bug again, and the other way round this time.
+            raise Denied('%s could not be authorised: the polkit authority failed to '
+                         'answer (%s)' % (ACTIONS[action], detail))
+        # Genuinely no authority: an installed Mori system recommends polkitd and a container
+        # has none. Only root may then change the system, which is the right rule rather than
+        # a fallback nobody notices is missing.
+        uid = self.caller_uid(sender)
+        if uid == 0:
             return
-        raise Denied('no polkit authority on this bus, and %s needs root' % ACTIONS[action])
+        raise Denied('no polkit authority on this bus, and %s needs root%s'
+                     % (ACTIONS[action], '' if uid is None else ' (caller is uid %d)' % uid))
 
     # --- operations ------------------------------------------------------
 
