@@ -1,3 +1,70 @@
+cutefish-desktop (1.4.2) UNRELEASED; urgency=medium
+
+  [ Mori OS ]
+  * Mori OS 1.4.2, the second stable release of the 1.4 desktop. It carries every 1.4.1
+    change forward - a login that keeps the credential it was asked to remember, a boot
+    splash that is asked with a deadline rather than for as long as it likes, a publisher
+    that leaves the other suites alone - and spends itself on the parts of the desktop a
+    person looks at most: the Control Center, the application tiles, the system font, and
+    what Software Update says about the machine it is running on. The version carries no
+    Debian ~ marker because it is not a pre-release, and dpkg already puts it above 1.4.1,
+    so a machine on 1.4.1 is offered it as an ordinary update with nothing removed from the
+    archive, no pin and no downgrade. Every line below has a test, a measurement or a run
+    behind it, and the run is a disposable Debian 13 guest built from these packages rather
+    than a person's own laptop: suspend and resume, a fingerprint reader and a second GPU
+    stay that machine's own report, and no line here speaks for them.
+  * The Control Center is one body of glass rather than a tray of cards. Its groups - the
+    connections, what is playing, the two look switches, the privacy switches beside the
+    charge, the two sliders, the eight circular controls, the power row held apart at the
+    bottom - are rounded pieces of one surface joined by necks. The body is worked out
+    before anything is drawn: control_center_groups.h turns what the machine can answer for
+    into groups, cells and pieces with no window and no paint, so a height, a gap or a
+    corner is a number a test can assert rather than one a screenshot argues about. The
+    window's glass is cut to the union of those pieces instead of to a rectangle; the
+    hairline the shader cannot follow is drawn along the shape that really is the panel's
+    edge; a control the system cannot answer for is left out rather than drawn dead; and a
+    body given less room than it wants closes its own gaps before it shrinks any group
+    towards its own floor, so a short screen loses air rather than controls. It arrives
+    from the top down on the glass's own clock, each group a little after the one above it,
+    and whoever asked for less motion is shown the panel where it belongs. The dock's
+    background belongs to the same rule: it is held by the middle of the dock the base
+    icons draw, so it grows out of the icons equally on both sides instead of past them on
+    one, and it cannot be made thinner than the row it holds - which is why the thickness
+    control in Settings stops at 32 rather than letting the icons hang over their own glass.
+  * One scale decides the corners. A shell component that writes a radius as a number it
+    owns fails the build. There is one exception, written down where it lives with the
+    reason beside it: the joined body's pill corner follows from how tall its tallest group
+    is rather than from the scale, and a value that stops being that is a mistake rather
+    than a decision.
+  * The application tiles became the objects the reference sheet shows them as. Files is a
+    folder with cards in it rather than a folder on its own; the calculator's keypad has the
+    one key that finishes a sum; the calendar kept its band and says today with a filled
+    square instead of a number that is mush at 22 px and wrong at every other size; the
+    clock has the four marks that read as a dial at bar size, where twelve would be a
+    texture; and Settings stopped appearing twice as two applications - preferences-system
+    drew three sliders while applications-system, the freedesktop name for the same program,
+    drew a cog, and one glyph answers both names now. The tiles are generated from geometry
+    rather than traced over anybody's artwork, which is what lets them be re-coloured,
+    re-scaled and licensed at all, and the subjects the sheet has for applications Mori does
+    not ship are left alone: an icon for an application nobody has written is a picture
+    nobody opens. The theme's own checker reports 89 icons checked, 0 problems.
+  * The system font asks for SF Pro first. The configuration written for fontconfig names
+    that family ahead of the faces that used to be reached for, and nothing is copied,
+    fetched or redistributed to make it so: where the face is not installed fontconfig moves
+    down the list exactly as it did before, and a system that already chose a font keeps the
+    choice it made. The weight picked on the Fonts page is stored with the rest of the
+    appearance - Appearance/FontWeight - rather than being remembered for one session, so
+    the type a person set is the type they wake up to.
+  * Software Update names the archive this machine is actually reading. The suite used to be
+    printed from what the release file said rather than from the machine's own sources, so an
+    installation following nightly could be told it was on stable. The page now reads the
+    suite out of the sources the machine has, says which release that suite corresponds to,
+    and says when that source last changed; what the signed index claims and what the machine
+    is configured to read are two different questions, and the page answers both instead of
+    answering one and implying the other.
+
+ -- Mori OS <devel@morii-os.invalid>  Thu, 31 Dec 2026 21:30:00 +0000
+
 cutefish-desktop (1.4.1) UNRELEASED; urgency=medium
 
   [ Mori OS ]

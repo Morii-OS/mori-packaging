@@ -31,7 +31,9 @@ cutefish-webkit 2.54.6
 # installed system, and the version in debian/release-info, which is what the signed index says
 # is available. A pre-release writes Debian's ~ marker here as well - 1.4.0~rc1 - because the
 # tilde is what sorts a candidate *below* the release that supersedes it. 1.4.1 carries no
-# marker: it is that release, and dpkg already puts it above the candidate it follows.
-cutefish-desktop 1.4.1
+# marker: it is that release, and dpkg already puts it above the candidate it follows. 1.4.2 is
+# the second release on the stable channel, and it follows 1.4.1 the same ordinary way: no
+# marker, no pin, and no machine needing a downgrade to receive it.
+cutefish-desktop 1.4.2
 mori-archive-keyring 1
 mori-update 8

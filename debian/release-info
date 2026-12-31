@@ -44,35 +44,33 @@
 # than compiled into the Settings application or fetched from a web page.
 
 suite: trixie-stable
-version: 1.4.1
-name: Mori OS 1.4.1
+version: 1.4.2
+name: Mori OS 1.4.2
 channel: stable
-notes: https://github.com/Morii-OS/mori-os/releases/tag/morios-1.4.1
+notes: https://github.com/Morii-OS/mori-os/releases/tag/morios-1.4.2
 date: 2026-12-31
 
-# Mori 1.4.1 is the stable release of the 1.4 desktop and the first release Mori has published
-# on the stable channel. Every line below is something an installed machine can check for itself:
-# a machine on 1.4.0~rc1 reads here the difference this release makes for it, and the 1.4 story
-# as a whole is on the page the notes link opens. What no line below claims is hardware nobody
-# has run it on - suspend and resume, a fingerprint reader, a second GPU - which stays the report
-# of whoever owns those, because this release was validated in a disposable Debian 13 guest
-# running these packages and not on a person's laptop.
+# Mori 1.4.2 is the second release published on the stable channel. It follows 1.4.1 the way an
+# update follows an update: no Debian ~ marker, no pin, nothing removed from the archive, and no
+# machine needing a downgrade to receive it. Every line below is something an installed machine
+# can check for itself, and the run behind each one is a disposable Debian 13 guest built from
+# these packages - not a person's laptop, whose suspend, fingerprint reader and second GPU remain
+# that machine's own report.
 #
-# The version carries no Debian ~ marker because it is not a pre-release. That is also why it is
-# 1.4.1 and not 1.4.0: 1.4.0~rc1 is published and installed, dpkg already puts 1.4.1 above it, and
-# so the release supersedes its own candidate with nothing removed from the archive, no pin and
-# no downgrade for the machines that have it.
+# 1.4.2 spends itself on what a person looks at most: the Control Center became one body of glass
+# rather than a tray of cards, the application tiles took the compositions their reference sheet
+# shows, the system font asks for SF Pro before anything else, and Software Update now names the
+# archive the machine is really configured to read instead of the one the release file claims.
 
-intro: Mori 1.4.1 is the 1.4 desktop released: login keeps the passwords it was given, the menu bar's shape becomes three settings that reach the bar being drawn, and the icons, pointers and wallpapers the candidate promised are the ones shipping.
-feature: The menu bar gained a height control and an icon-gap control, each stored apart from the other and applied to the bar's geometry rather than to a decoration drawn over it.
-feature: Twelve wallpaper designs in light and dark - twenty-four images at 3840x2160, each a different composition rather than a recolour, each with a tile in Settings.
-feature: The pointer theme answers the names Mori software resolves: right_ptr, cross, target, the four arrows, the tee arrows and the double arrows, drawn in both tones.
-improvement: The bar's corner radius rounds both containers and the menus hanging below them by one number, applied the moment the slider moves rather than at the next restart.
-improvement: The dock's background grows out of its icons instead of past them, so a thicker dock keeps them centred across the whole range of the slider.
-improvement: Boot shows the Bloom alone, a third of its previous size, centred and upright, for 4.6 seconds - no progress bar, no percentage and no second indicator.
-improvement: The icon tiles share one plate, one light direction and one measured contrast floor, and the theme's own checker refuses a tile that breaks the rule.
-fix: A credential you were asked to remember is stored. Through 1.4.0 the login had no session bus and no runtime directory, so the keyring was unreachable and the request was dropped.
-fix: Login unlocks the keyring with the password already typed, and it stays unlocked for the session instead of asking again in it. Logout and reboot end it rather than losing it.
-fix: The bar's icon gap reaches the leading cell, so the first icons on the left are spaced the way the setting says rather than the way the bar was built.
-fix: A boot splash that never answers no longer holds the login screen behind it. The display manager asked the splash twice with no deadline at all, which one hung daemon could answer in an hour.
-fix: Publishing one channel no longer removes another. A machine following nightly keeps the suite it reads when a stable release is published, instead of losing the archive it updates from.
+intro: Mori 1.4.2 is the second stable release of the 1.4 desktop: the Control Center became one body of glass, the application tiles took the shapes their reference shows them in, the system font asks for SF Pro first, and Software Update names the archive this machine actually reads.
+feature: Software Update says when the suite a machine reads last changed, beside the release that suite answers to.
+feature: The Control Center's glass is cut to the body itself - groups, pills and the necks joining them - rather than a rectangle behind a tray of cards.
+improvement: The Control Center is one body: rounded groups joined by necks, the same room kept at all four edges, and a control the machine cannot answer for left out rather than drawn dead.
+improvement: The panel assembles from the top down on its glass's own clock, and someone who asked for less motion is shown it whole, where it belongs.
+improvement: The dock's background is held by the middle of the icons it carries, so it grows equally on both sides and never turns thinner than the row.
+improvement: Every corner the shell draws comes from one scale. A component that owns a radius of its own fails the build, with one recorded exception.
+improvement: Application tiles took their reference's composition, and preferences-system and applications-system became one glyph rather than two different tiles.
+improvement: The system font asks for SF Pro first and installs nothing to get it: an absent face falls back as it did, and a font already chosen stays chosen.
+fix: Software Update named the suite the release file claimed rather than the one the machine reads, so an installation following nightly could be told it was on stable.
+fix: The dock's thickness control let the background be made thinner than the icons standing in it. It stops at 32, where the row would hang over its own glass.
+fix: The Control Center kept its room at the sides and at the bottom but none above itself, so the body stood flush against the top of its window. The inset now holds all four ways.
