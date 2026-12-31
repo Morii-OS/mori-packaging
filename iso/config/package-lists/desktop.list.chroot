@@ -99,6 +99,11 @@ pkexec
 # chose. Without the module the PAM line is a silent no-op and the keyring stays locked.
 gnome-keyring
 libpam-gnome-keyring
+# dbus-user-session owns the other end of the same chain. The login is given
+# /run/user/<uid> and the bus that lives in it, and that socket is this package's; with no
+# bus to ask, an application that offers to remember a password has nowhere to put it and
+# asks again at every start.
+dbus-user-session
 
 # Software Update
 packagekit

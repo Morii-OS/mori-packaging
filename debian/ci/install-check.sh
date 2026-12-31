@@ -228,3 +228,37 @@ if [[ $pam_named != true ]]; then
   exit 1
 fi
 echo "  ok  login unlocks the keyring with the password the user already typed"
+
+# The other half of the same chain: a bus to ask the keyring over.
+#
+# Through 1.4.0 the login was never given XDG_RUNTIME_DIR or DBUS_SESSION_BUS_ADDRESS. The
+# shell did not notice - it talks sd-bus, which falls back to /run/user/<uid> on its own - so
+# the desktop came up looking whole. Everything else is written against libdbus or GDBus and
+# has no such fallback: Chromium, Firefox, GNOME and KDE applications, and any program using
+# libsecret. With no bus address in its environment they reach nothing, and the password they
+# were just asked to remember is kept nowhere and asked for again next time. That is the
+# report the display manager is fixed for in 1.4.1, and the socket the address names belongs
+# to dbus-user-session, so this checks the package that opens the session still depends on
+# the package that owns the socket, and that the units making it are on disk.
+echo "==> the session bus"
+depends="$(sed -n '/^Package: cutefish-dm$/,/^$/p' "$index" | sed -n 's/^Depends: //p')"
+if ! grep -q '\bdbus-user-session\b' <<<"$depends"; then
+    echo "cutefish-dm no longer depends on dbus-user-session, so the bus the login is given" \
+         "the address of is nobody's to provide: $depends" >&2
+    exit 1
+fi
+echo "  ok  the display manager depends on the session bus"
+
+for unit in /usr/lib/systemd/user/dbus.socket /usr/lib/systemd/user/dbus.service; do
+    if [[ ! -s $unit ]]; then
+        echo "$unit is not on the installed system, so /run/user/<uid>/bus is never made and" \
+             "the address every application is handed names nothing." >&2
+        exit 1
+    fi
+done
+if [[ ! -s /usr/share/dbus-1/session.conf ]]; then
+    echo "No session bus configuration: a bus started with nothing to say is a bus no name" \
+         "can be looked up on, and org.freedesktop.secrets is one of those names." >&2
+    exit 1
+fi
+echo "  ok  the socket and the units that make it are installed"
