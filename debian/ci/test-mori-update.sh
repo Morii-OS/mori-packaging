@@ -1190,7 +1190,8 @@ say "== step 19: the channel is a rule, not a label =="
 # as a module so a wrong answer is a name and not an exit code.
 python3 - "$program" <<'PYTHON' && ok "the channel rules hold" \
   || bad "the channel rules do not hold"
-import importlib.machinery, importlib.util, io, json, os, sys, types
+import atexit
+import importlib.machinery, importlib.util, io, json, os, shutil, sys, tempfile, types
 
 loader = importlib.machinery.SourceFileLoader('m', sys.argv[1])
 spec = importlib.util.spec_from_loader('m', loader)
@@ -1250,6 +1251,89 @@ for bad_pair in ({'suite': 'trixie-nightly', 'channel': 'stable'},
         assert 'channel' in str(error), error
     else:
         raise AssertionError('a config that contradicts itself was accepted: %s' % bad_pair)
+
+# The suite is a fact about the installed machine, not about the build of this program. A
+# machine whose apt source says trixie-stable is on stable whatever mori-update was built
+# with; the built-in default is what a fresh image follows, and it used to win, so a stable
+# machine was told "no apt source for suite trixie-nightly" and Settings showed the suite of
+# a channel the machine had left. These are the rules for reading the machine instead.
+def sources_fixture(files):
+    """A scratch apt config: `files' is {name: contents}, keyring at the known path."""
+    root = tempfile.mkdtemp(prefix='mori-sources-')
+    atexit.register(shutil.rmtree, root, ignore_errors=True)
+    directory = os.path.join(root, 'sources.list.d')
+    os.makedirs(directory)
+    keyring = os.path.join(root, 'mori.gpg')
+    open(keyring, 'w').close()
+    for name, contents in files.items():
+        with open(os.path.join(directory, name), 'w') as handle:
+            handle.write(contents)
+    return root, os.path.join(directory, 'mori-os.sources'), keyring
+
+
+def stanza(uri, suite, signed_by=None):
+    text = 'Types: deb\nURIs: %s\nSuites: %s\nComponents: main\n' % (uri, suite)
+    return text + ('Signed-By: %s\n' % signed_by if signed_by else '')
+
+
+# The machine was moved to stable: that is the suite, and the channel follows it.
+root, sources, keyring = sources_fixture({})
+with open(sources, 'w') as handle:
+    handle.write(stanza('https://example.invalid/mori', 'trixie-stable', keyring))
+config = module.Config(None, {'sources': sources, 'keyring': keyring})
+assert config['suite'] == 'trixie-stable', config['suite']
+assert config['channel'] == 'stable', config['channel']
+assert config.suite_source == 'apt', config.suite_source
+
+# An explicit suite still wins, because that is how a test aims the updater at a scratch
+# archive and how an admin pins a machine; the derivation must not quietly override it.
+root, sources, keyring = sources_fixture({})
+pinned = module.Config(None, {'sources': sources, 'keyring': keyring,
+                              'suite': 'trixie-nightly'})
+assert pinned['suite'] == 'trixie-nightly' and pinned.suite_source == 'config'
+
+# Nothing on the machine names a Mori archive: the default is kept, and it is labelled as
+# the default rather than presented as the machine's own choice.
+root, sources, keyring = sources_fixture({})
+bare = module.Config(None, {'sources': sources, 'keyring': keyring})
+assert bare['suite'] == module.CHANNELS['nightly'] and bare.suite_source == 'default'
+assert 'no Mori source' in module.no_source_message(bare), module.no_source_message(bare)
+
+# Debian's own source lives in the same directory and names a suite Mori publishes no
+# channel for. It is not Mori's channel, and reading it as one would move machines onto a
+# suite that does not exist.
+root, sources, keyring = sources_fixture({'debian.sources': stanza('http://deb.debian.org/debian',
+                                                                  'trixie')})
+debian = module.Config(None, {'sources': sources, 'keyring': keyring})
+assert module.configured_suites(debian) == [], module.configured_suites(debian)
+assert debian.suite_source == 'default', debian.suite_source
+
+# A source signed by some other key is not Mori's either, whatever suite it names.
+root, sources, keyring = sources_fixture({
+    'other.sources': stanza('https://example.invalid/other', 'trixie-prerelease',
+                            os.path.join(root, 'someone-else.gpg'))})
+other = module.Config(None, {'sources': sources, 'keyring': keyring})
+assert module.configured_suites(other) == [], module.configured_suites(other)
+
+# Mori's archive in a second file still counts: the suite a machine follows is what apt is
+# configured with, not what one particular filename happens to hold.
+root, sources, keyring = sources_fixture({})
+with open(os.path.join(os.path.dirname(sources), 'mori-second.sources'), 'w') as handle:
+    handle.write(stanza('https://example.invalid/mori', 'trixie-prerelease', keyring))
+second = module.Config(None, {'sources': sources, 'keyring': keyring})
+assert second['suite'] == 'trixie-prerelease', second['suite']
+assert second['channel'] == 'prerelease', second['channel']
+
+# Where a refusal has to be printed, it names what the machine actually has rather than
+# only the suite it went looking for.
+root, sources, keyring = sources_fixture({})
+with open(sources, 'w') as handle:
+    handle.write(stanza('https://example.invalid/mori', 'trixie-prerelease', keyring))
+mismatched = module.Config(None, {'sources': sources, 'keyring': keyring,
+                                  'suite': 'trixie-nightly'})
+message = module.no_source_message(mismatched)
+assert message.startswith('no apt source for suite trixie-nightly'), message
+assert 'trixie-prerelease' in message, message
 
 # A status file is what the desktop reads, so the channel has to be in it and the refusal
 # has to arrive as a blocked status with a sentence that says which two names disagreed.
