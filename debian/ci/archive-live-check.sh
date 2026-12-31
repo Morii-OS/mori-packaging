@@ -192,11 +192,18 @@ mkdir -p "$aptdir/etc/apt/sources.list.d" "$aptdir/etc/apt/preferences.d" \
 apt_opts=(-o Dir="$aptdir" -o Dir::State="$aptdir/var/lib/apt" -o Dir::Cache="$aptdir/var/cache/apt"
           -o Dir::Etc="$aptdir/etc/apt" -o Dir::State::status="$aptdir/var/lib/dpkg/status"
           -o Dir::Bin=/usr/lib/apt -o APT::Sandbox::User=root -o APT::Update::Error-Mode=any)
-# apt resolves a Signed-By path against the real filesystem, not against Dir, so the only
-# thing in this copy that differs from the file the image installs is where the keyring
-# lives. Everything above already proved the shipped file names this path and that the key
-# in it verifies the served index.
-sed "s|^Signed-By:.*|Signed-By: $keyring|" "$shipped_source" > "$aptdir/etc/apt/sources.list.d/mori-os.sources"
+# apt resolves a Signed-By path against the real filesystem, not against Dir, so the keyring
+# line is rewritten to where this scratch copy unpacked it. The URI and the suite are rewritten
+# too, and for a different reason: the shipped file names the suite an installed machine
+# follows, which is not necessarily the suite this run was asked about. Leaving Suites: alone
+# would have apt fetch one suite while every check above reads another, and the download below
+# would then be compared against the wrong index - which is not a broken archive, it is a broken
+# comparison. Everything above already proved the shipped file names this keyring path and that
+# the key in it verifies the served index.
+sed -e "s|^Signed-By:.*|Signed-By: $keyring|" \
+    -e "s|^URIs:.*|URIs: $url|" \
+    -e "s|^Suites:.*|Suites: $suite|" "$shipped_source" \
+  > "$aptdir/etc/apt/sources.list.d/mori-os.sources"
 if apt_out="$(apt-get "${apt_opts[@]}" -o Dir::Etc::sourcelist="$aptdir/etc/apt/sources.list.d/mori-os.sources" \
      -o Dir::Etc::sourceparts="-" update 2>&1)"; then
   ok "apt-get update against the live archive succeeds using only the shipped keyring"
@@ -230,13 +237,25 @@ say "-- what the updater makes of it --"
 # The updater is given the same source file and keyring an installed system has, but a
 # scratch state dir and lock so this cannot touch a machine that is using it for real.
 #
-# The one difference: mori-update refuses a source whose Signed-By is not the keyring path
+# Two differences, both stated rather than hidden.
+#
+# The first: mori-update refuses a source whose Signed-By is not the keyring path
 # it is configured with, and the configured path is /usr/share/keyrings, which exists on a
 # Mori system and not in a scratch tree. Pointing both at the extracted keyring keeps the
 # check honest without writing a signing key into the machine running it.
+#
+# The second: the updater only ever offers packages from the suite it is configured for and
+# ignores an apt source naming any other suite - the correct refusal, and the reason this run
+# sets the suite it is checking. A machine follows the suite its keyring's source names, so
+# asking the updater about trixie-stable means describing a machine whose source names
+# trixie-stable. Left at the shipped default it answers "no-archive" for a suite it was never
+# told to read, which looks like a broken archive and is only a question that was not asked.
+# A suite Mori publishes no channel for is refused here for the same reason a real machine
+# refuses it.
 ustate="$scratch/state"
 mkdir -p "$ustate"
 uargs=(--set "sources=$aptdir/etc/apt/sources.list.d/mori-os.sources"
+       --set "suite=$suite"
        --set "keyring=$keyring"
        --set "fingerprint_file=$scratch/keyring/usr/share/mori/archive/fingerprint"
        --set "subkey_fingerprint_file=$scratch/keyring/usr/share/mori/archive/subkey-fingerprint"
