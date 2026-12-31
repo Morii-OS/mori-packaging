@@ -43,36 +43,36 @@
 # its available release is read out of an index signed by Mori's archive key rather
 # than compiled into the Settings application or fetched from a web page.
 
-suite: trixie-nightly
-version: 1.4.0~rc1
-name: Mori OS 1.4.0 Release Candidate 1
-channel: nightly
-notes: https://github.com/Morii-OS/mori-os/releases/tag/morios-1.4.0-rc1
-date: 2026-12-30
+suite: trixie-stable
+version: 1.4.1
+name: Mori OS 1.4.1
+channel: stable
+notes: https://github.com/Morii-OS/mori-os/releases/tag/morios-1.4.1
+date: 2026-12-31
 
-# Every line below "fix:" is a defect an installed 1.3 system had. Defects that 1.4 introduced and
-# repaired while it was still unreleased are not here, because no machine a person owns ever showed
-# them; that is how this file differs from a changelog, which records both.
+# Mori 1.4.1 is the stable release of the 1.4 desktop and the first release Mori has published
+# on the stable channel. Every line below is something an installed machine can check for itself:
+# a machine on 1.4.0~rc1 reads here the difference this release makes for it, and the 1.4 story
+# as a whole is on the page the notes link opens. What no line below claims is hardware nobody
+# has run it on - suspend and resume, a fingerprint reader, a second GPU - which stays the report
+# of whoever owns those, because this release was validated in a disposable Debian 13 guest
+# running these packages and not on a person's laptop.
 #
-# Mori 1.4 is a candidate, not the release: it is built from every merged 1.4 branch, indexed
-# and signed the same way a release is, and offered to the machines that look for it. The version
-# carries Debian's ~ because 1.4.0~rc1 sorts *below* 1.4.0, so the real release supersedes this
-# one by itself; the release page is tagged morios-1.4.0-rc1 because git refnames refuse a tilde.
-# What has not happened to this build is a person's own laptop, and no line below claims it has.
+# The version carries no Debian ~ marker because it is not a pre-release. That is also why it is
+# 1.4.1 and not 1.4.0: 1.4.0~rc1 is published and installed, dpkg already puts 1.4.1 above it, and
+# so the release supersedes its own candidate with nothing removed from the archive, no pin and
+# no downgrade for the machines that have it.
 
-intro: Mori 1.4 is the desktop arranged around one identity: the Bloom, the menu bar, the Control Center, the fonts, the pointer, the icons and the dock become settings describing the same surface, and a machine that was told to remember a password now does.
-feature: The Control Center is one panel for network, sound, brightness and power, showing only what this machine can actually reach, with the bar's indicators in it.
-feature: The whole menu bar is one Settings page: its corner radius, which items it holds and the order they sit in are chosen there rather than inferred from a default.
-feature: The Mori Bloom is one asset set the rest of the desktop resolves, so boot, the lock screen, the bar, the dock and the About page draw the same mark.
-feature: Settings > Fonts carries the desktop's typeface and the weight of its text, and the weight reaches every widget in the session rather than the shell alone.
-feature: Pointer themes come in light and dark, chosen apart from the colour scheme, and the choice says which of the two is in force.
-feature: The application icons are drawn rather than photographed - one canvas, one stroke, one radius, one superelliptic plate - so a bigger dock shows an edge instead of a blur.
-feature: The dock's spacing becomes two settings of its own, and clicking an icon now does what that window's state says it should.
-feature: Boot shows the Bloom animated for four seconds ahead of the login screen, on the same clock as the Plymouth theme.
-feature: Ten wallpaper designs ship, one tile each in Settings, each drawn at the resolution the desktop runs at.
-improvement: Every surface the shell floats over the desktop rounds from one shared corner scale owned by the toolkit, rather than from a number that file happened to be written with.
-improvement: The Software Update page says which channel this machine follows and why an update was refused, in the updater's own words rather than a paraphrase.
-improvement: An empty keyring and no keyring at all are different answers, and the desktop says which one it found instead of showing nothing.
-fix: A credential the desktop was told to remember is stored, and login unlocks the store with the password the person already typed.
-fix: Install and Restart reach the polkit authority that is running. 1.3 asked its interface wrongly, folded the failure into "no polkit authority", and refused every request before it started.
-fix: Unlocking is not a pause. 1.3 held a session in the locked state waiting for a frame from a display that shows nothing, so with the lid closed the answer arrived only when that panel woke.
+intro: Mori 1.4.1 is the 1.4 desktop released: login keeps the passwords it was given, the menu bar's shape becomes three settings that reach the bar being drawn, and the icons, pointers and wallpapers the candidate promised are the ones shipping.
+feature: The menu bar gained a height control and an icon-gap control, each stored apart from the other and applied to the bar's geometry rather than to a decoration drawn over it.
+feature: Twelve wallpaper designs in light and dark - twenty-four images at 3840x2160, each a different composition rather than a recolour, each with a tile in Settings.
+feature: The pointer theme answers the names Mori software resolves: right_ptr, cross, target, the four arrows, the tee arrows and the double arrows, drawn in both tones.
+improvement: The bar's corner radius rounds both containers and the menus hanging below them by one number, applied the moment the slider moves rather than at the next restart.
+improvement: The dock's background grows out of its icons instead of past them, so a thicker dock keeps them centred across the whole range of the slider.
+improvement: Boot shows the Bloom alone, a third of its previous size, centred and upright, for 4.6 seconds - no progress bar, no percentage and no second indicator.
+improvement: The icon tiles share one plate, one light direction and one measured contrast floor, and the theme's own checker refuses a tile that breaks the rule.
+fix: A credential you were asked to remember is stored. Through 1.4.0 the login had no session bus and no runtime directory, so the keyring was unreachable and the request was dropped.
+fix: Login unlocks the keyring with the password already typed, and it stays unlocked for the session instead of asking again in it. Logout and reboot end it rather than losing it.
+fix: The bar's icon gap reaches the leading cell, so the first icons on the left are spaced the way the setting says rather than the way the bar was built.
+fix: A boot splash that never answers no longer holds the login screen behind it. The display manager asked the splash twice with no deadline at all, which one hung daemon could answer in an hour.
+fix: Publishing one channel no longer removes another. A machine following nightly keeps the suite it reads when a stable release is published, instead of losing the archive it updates from.
