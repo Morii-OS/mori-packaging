@@ -1,3 +1,73 @@
+cutefish-desktop (1.4.1) UNRELEASED; urgency=medium
+
+  [ Mori OS ]
+  * Mori OS 1.4.1, the stable release of the 1.4 desktop. It is 1.4.1 rather than 1.4.0
+    because 1.4.0~rc1 is published, installed and being read by machines: dpkg already puts
+    1.4.1 above 1.4.0~rc1, so the release supersedes its own candidate with no pin, no
+    removal and no downgrade, and every 1.4.0~rc1 machine is offered it by Software Update as
+    an ordinary update. The release page is tagged morios-1.4.1, the suite is trixie-stable
+    and the channel is stable - the first release Mori has published on the stable channel,
+    which is why debian/release-info, debian/publish.sh, debian/ci/check-versions.sh and the
+    updater's channel rule all now describe a suite that exists rather than one staged in
+    code. What "stable" is built on: each change below has a test, a measurement or a real
+    installed machine behind it, and the installed machine is a disposable Debian 13 guest
+    running these packages. What it is not is a person's own laptop - suspend and resume, a
+    fingerprint reader and a second GPU remain that machine's own report, and no line here
+    speaks for them.
+  * A session that can reach its own keyring. Through 1.4.0 the login never put
+    XDG_RUNTIME_DIR or DBUS_SESSION_BUS_ADDRESS in the session's environment, so the shell
+    that was told to remember a password had no bus to ask the store over and no runtime
+    directory to find the socket on: the credential went nowhere and said nothing. The display
+    manager now hands the session both - owned by the session's user, resolved from the bus
+    the session actually started - and the desktop image installs dbus-user-session so the
+    per-user bus the address names exists. Login unlocks the store with the password the
+    person already typed, it stays unlocked for the session, an application gets a stored
+    secret without a second prompt, and logout ends it. Seven regression tests cover the
+    chain, and the install check fails a build whose login has no bus.
+  * The menu bar's shape became three settings that change what is drawn. Roundness, height
+    and icon gap are three values in the bar's own configuration, each with a row on the page
+    that owns the bar. Roundness was the bug behind the work: the bar's two containers and the
+    menus hanging below them are now rounded by one number, both ends together, and the menu
+    corner is a value the toolkit's Menu accepts rather than a constant in whichever file drew
+    it. Height changes the bar's geometry and its menus' hit areas, with contents still
+    centred. The gap is real inter-icon spacing on both sides - the leading cell took the gap
+    the bar was built with rather than the one it was drawing, and takes the setting now.
+  * The dock's background grows and shrinks about its own centre. A thicker container grew
+    past the icons on one side before; it now grows out of them, equally on every side, so
+    the icons stay where they were and the slider's whole range reads as the thickness it is.
+  * Boot is quieter and the login screen is no longer hostage to it. The Plymouth mark is the
+    Bloom alone at a third of its previous size, centred and upright, for 4.6 seconds with no
+    progress bar, no percentage and no second indicator. Separately - and this was the actual
+    defect - the display manager asked the splash to wait and to quit with no deadline at all,
+    which a hung plymouthd could hold for an hour; those two calls now have a bounded patience
+    of their own, tested against the plymouth the system actually has.
+  * The icon theme holds one rule instead of repeating one. Tiles share one superelliptic
+    plate, one light direction and one measured contrast floor, the colour set is nine hues
+    chosen from one palette, and the checker refuses a tile that breaks the rule rather than
+    leaving it for a review. The symbolic names the shell resolves were filled in - the wired
+    network and the disabled-bluetooth indicators the menu bar and the Control Center ask for
+    by name - and the software-update icon is drawn rather than absent, because polkit asks
+    for it by that name.
+  * The cursor theme answers the names that are asked of it. right_ptr is drawn rather than
+    aliased to a mirror nobody declared, and the eighteen X11 names Mori software resolves -
+    cross, target, circle, the four arrows, sb_right_arrow, the tee arrows and the double
+    arrows - now exist in both tones, so a widget asking for a resize pointer stops getting
+    the default arrow. 100 names per tone, 200 files, light and dark still chosen separately.
+  * Twelve wallpaper designs, twenty-four images. The 1.4 candidate shipped ten; an orbit and
+    a second fold bring it to twelve designs, each drawn as a light and a dark variant at
+    3840x2160, each a different composition rather than a recolour, with the icon side of the
+    frame kept readable.
+  * Publishing one suite no longer removes the others. Branch archive holds every suite Mori
+    publishes and one publish replaces the tree as a single orphan commit, so publishing
+    trixie-stable with the old publisher would have deleted trixie-nightly from under every
+    machine still running 1.4.0~rc1. It reads the branch back and carries the other suites
+    forward - indexes byte for byte, pool files as their own signed indexes name them - and
+    refuses when a suite on the branch cannot be verified, or when the branch cannot be read
+    at all, rather than treating "unreachable" as "empty". 72 checks in
+    debian/ci/test-publish-archive.sh.
+
+ -- Mori OS <devel@morii-os.invalid>  Thu, 31 Dec 2026 09:00:00 +0000
+
 cutefish-desktop (1.4.0~rc1) UNRELEASED; urgency=medium
 
   [ Mori OS ]

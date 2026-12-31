@@ -14,6 +14,15 @@
 #
 # Each refusal is followed by a state that must still be accepted, so a check cannot
 # pass because the fixture broke for a reason unrelated to what it claims to test.
+#
+# Steps 4 and 5 are about the suites this publish is not publishing. Branch archive holds
+# every suite Mori publishes and each publish replaces the whole tree, so publishing
+# trixie-stable has to leave trixie-nightly exactly where the machines still on
+# 1.4.0~rc1 read it: their own suite, their own indexes byte for byte, and the pool files
+# those indexes name. The cases below publish a second suite over the first and read the
+# branch back, then put a broken suite on the branch by hand - the way a damaged or
+# hand-edited publish could - and check that it stops the next publish rather than being
+# shipped as though it were sound or dropped as though it had never existed.
 set -Eeuo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -127,12 +136,15 @@ signhome="${MORI_LAB_KEYRING:-${GNUPGHOME:-/root/.mori-keys/gnupg}}"
   echo "no signing key in $signhome; publish.sh --sign cannot produce the fixture" >&2; exit 1; }
 
 good=""
-make_suite() { # make_suite <name> -> echoes the suite directory
-  local d="$scratch/$1"
+make_suite_as() { # make_suite_as <name> <suite> -> echoes the suite directory
+  local d="$scratch/$1" su="${2:-$suite}"
   rm -rf "$d"
-  ( cd "$tree" && GNUPGHOME="$signhome" bash debian/publish.sh --sign "$suite" "$d" "$scratch/changes" ) \
+  ( cd "$tree" && GNUPGHOME="$signhome" bash debian/publish.sh --sign "$su" "$d" "$scratch/changes" ) \
     > "$scratch/$1.log" 2>&1 || { echo "FAILED to build the fixture suite: $(tail -3 "$scratch/$1.log" | tr '\n' ' ')"; return 1; }
   printf '%s\n' "$d"
+}
+make_suite() { # make_suite <name> -> echoes the suite directory
+  make_suite_as "$1" "$suite"
 }
 if good="$(make_suite good)"; then
   ok "publish.sh produced a signed suite for the tests to publish"
@@ -166,9 +178,18 @@ other_before="$(git ls-remote "$remote" refs/heads/other | cut -f1)"
   && ok "the test remote has main and other branches to protect" \
   || bad "the test remote was not seeded"
 
+publish_at() { # publish_at <remote> <name> <suite> <suite-dir> [extra options]
+  local dest=$1 label=$2 su=$3 dir=$4; shift 4
+  bash "$publisher" --branch archive "$@" "$dest" "$su" "$dir"
+}
+# Even a dry run goes to the test's own bare repository. The publisher reads branch
+# archive back before it publishes - it has to, because replacing the tree without
+# carrying the suites already on it would delete them from under the machines that
+# follow them - so pointing the dry runs at a URL that can never answer would make every
+# one of them a test of an unreachable archive rather than of the tree under test.
 publish() { # publish <name> <suite-dir> [extra options]
   local label=$1 dir=$2; shift 2
-  bash "$publisher" --branch archive "$@" https://invalid.example/does-not-matter.git "$suite" "$dir"
+  publish_at "$remote" "$label" "$suite" "$dir" "$@"
 }
 
 # env VAR=x fn is not a thing - env can only exec a program - so the cases that swap the
@@ -363,6 +384,197 @@ expect_fail "too few arguments is refused" "Usage:" bash "$publisher" --dry-run 
 empty="$(make_suite empty)"
 printf 'Origin: Mori\nSuite: %s\n' "$suite" > "$empty/$dists/main/binary-amd64/Packages"
 expect_fail "an index with no packages is refused" "no packages" publish x "$empty" --dry-run
+
+say "== step 4: publishing one suite leaves the suites already on the branch where they were =="
+
+# Branch archive is one generated tree that every installed Mori system reads, and one
+# publish replaces all of it. These cases publish a second suite over the first and read
+# the branch back, because the machine still on the first suite cannot tell the difference
+# between "a stable release was published" and "my archive was deleted" except from whether
+# its own files are still there.
+stable_suite=trixie-stable
+stable_dists="dists/$stable_suite"
+if ! stable="$(make_suite_as stable-suite "$stable_suite")"; then
+  say "could not lay out the second suite, so the carry-forward cases cannot run: $stable"
+  say "archive publisher: $passed passed, $((failed + 1)) failed"
+  exit 1
+fi
+
+out="$(bash "$publisher" --branch archive "$remote" "$stable_suite" "$stable" 2>&1)" \
+  || bad "publishing the second suite failed: $(head -c 220 <<<"$out" | tr '\n' ' ')"
+if says 'carried forward: trixie-nightly' "$out"; then
+  ok "it says it carried the suite it is not publishing"
+else
+  bad "it did not report carrying the first suite: $(head -c 220 <<<"$out" | tr '\n' ' ')"
+fi
+if says 'carried suite trixie-nightly: [1-9][0-9]* packages' "$out"; then
+  ok "and it checked the carried suite's payload, not only its signature"
+else
+  bad "the carried suite's packages were never hashed: $(head -c 220 <<<"$out" | tr '\n' ' ')"
+fi
+
+both="$scratch/clone-both"
+git clone -q --branch archive --single-branch "$remote" "$both"
+both_commits="$(git -C "$both" rev-list --count HEAD)"
+[[ $both_commits == 1 ]] \
+  && ok "carrying suites forward still leaves one orphan commit, not a growing history" \
+  || bad "the branch now carries $both_commits commits"
+for want in "$dists/InRelease" "$dists/Release" "$dists/main/binary-amd64/Packages" \
+            "$stable_dists/InRelease" "$stable_dists/main/binary-amd64/Packages"; do
+  [[ -f "$both/debian/$want" ]] && ok "the branch still holds ${want%%/*}/${want#*/}" \
+    || bad "publishing $stable_suite removed $want from the branch"
+done
+for want in InRelease Release main/binary-amd64/Packages main/binary-amd64/Packages.gz; do
+  [[ -f "$good/$dists/$want" ]] || continue
+  if cmp -s "$good/$dists/$want" "$both/debian/$dists/$want"; then
+    ok "the carried suite's ${want##*/} is byte for byte what its own publish produced"
+  else
+    bad "the carried suite's ${want##*/} changed on the way to the branch, so its signature no longer covers it"
+  fi
+done
+[[ -f "$both/debian/pool/$suite/main/mori-update/$(basename "$update_deb")" ]] \
+  && ok "the .deb the carried suite's index offers is still on the branch" \
+  || bad "the carried suite names a .deb the branch no longer serves"
+
+# The carried suite's own index is the promise its machines hold it to. Re-hash it against
+# the branch as published, through the same Filename/SHA256 reading an installed system does.
+c_checked=0
+c_wrong=0
+fname=""
+for idx in "$both/debian/$dists/main/binary-amd64/Packages" "$both/debian/$dists/main/binary-all/Packages"; do
+  [[ -s $idx ]] || continue
+  while read -r field value; do
+    case "$field" in
+      Filename:) fname="$value" ;;
+      SHA256:)
+        [[ -n $fname ]] || continue
+        c_checked=$((c_checked + 1))
+        got="$(sha256sum "$both/debian/$fname" 2>/dev/null | cut -d' ' -f1)"
+        if [[ $got != "$value" ]]; then
+          c_wrong=$((c_wrong + 1))
+          echo "  $fname: ${got:-absent} != ${value:0:12}..." >&2
+        fi
+        fname="" ;;
+    esac
+  done < <(grep -E '^(Filename|SHA256):' "$idx")
+done
+if (( c_checked > 0 && c_wrong == 0 )); then
+  ok "every package the carried suite offers is served and hashes to its signed index ($c_checked)"
+else
+  bad "$c_wrong of $c_checked carried packages are not the bytes the carried index signed"
+fi
+if says "pool/$suite/main/" "$(cat "$both/debian/SHA256SUMS.publish")"; then
+  ok "the checksum manifest covers the carried pool files as well as the new ones"
+else
+  bad "SHA256SUMS.publish omits the carried suite's pool files"
+fi
+for page in index.html README.md; do
+  if says 'trixie-nightly' "$(cat "$both/$page")" && says 'trixie-stable' "$(cat "$both/$page")"; then
+    ok "$page names both suites the branch now carries"
+  else
+    bad "$page does not say which suites are on the branch: $(tr -d '\n' < "$both/$page" | head -c 120)"
+  fi
+done
+if says 'binary-arm64' "$(git -C "$both" ls-files)"; then
+  bad "carrying suites forward published an arm64 path"
+else
+  ok "carrying suites forward introduced no arm64 path"
+fi
+
+# A pool is one namespace. If the tree being published puts different bytes under a path
+# the carried suite's signed index already names, one of the two suites is serving a file
+# that does not hash to what it promised - the client's "hash sum mismatch" - so the
+# publish has to stop rather than let the newer suite win.
+clash="$(make_suite_as clash-suite "$stable_suite")"
+mkdir -p "$clash/pool/$suite/main/mori-fixture-amd64"
+printf 'a different build under a name the carried suite already signed\n' \
+  > "$clash/pool/$suite/main/mori-fixture-amd64/mori-fixture-amd64_1_amd64.deb"
+expect_fail "a pool file the carried suite signs with different bytes stops the publish" \
+  "one pool cannot hold two files under one name" \
+  publish_at "$remote" x "$stable_suite" "$clash" --dry-run
+
+expect_ok "--replace-all publishes, and says out loud that it drops the other suites" \
+  bash "$publisher" --branch archive --replace-all "$remote" "$stable_suite" "$stable"
+if says 'every other suite on branch archive is dropped' "$last_output"; then
+  ok "--replace-all states that it is removing suites machines are reading"
+else
+  bad "--replace-all replaced the tree without saying so: $(head -c 200 <<<"$last_output" | tr '\n' ' ')"
+fi
+only="$scratch/clone-only-stable"
+git clone -q --branch archive --single-branch "$remote" "$only"
+if [[ -d "$only/debian/dists/$suite" ]]; then
+  bad "--replace-all left the other suite on the branch after saying it would drop it"
+else
+  ok "--replace-all really does publish one suite and nothing else"
+fi
+
+say "== step 5: a branch whose other suite cannot be verified stops the publish =="
+
+# Putting these states on the branch by hand is how they arrive: a publish that was
+# interrupted, a suite added by hand, a pool cleaned to save space. An unusable suite
+# sitting on the branch must not be published on as though it were sound, and must not be
+# quietly dropped either - both are what the carry-forward is for.
+mutate_branch() { # mutate_branch <message> <script run at the root of a clone of branch archive>
+  local msg=$1 script=$2 w="$scratch/mutate"
+  rm -rf "$w"
+  git clone -q --branch archive --single-branch "$remote" "$w"
+  ( cd "$w" && bash -c "$script" )
+  git -C "$w" add -A
+  git -C "$w" -c user.name='archive fixture' -c user.email=fixture@morii-os.invalid \
+    commit -q --allow-empty -m "$msg"
+  git -C "$w" push -q --force "$remote" archive:archive
+}
+broken='rm -rf debian/dists/trixie-broken'
+
+mutate_branch "fixture: a suite with no signed index" "$broken"'
+  mkdir -p debian/dists/trixie-broken/main/binary-amd64
+  printf "Origin: Mori\nSuite: trixie-broken\n" > debian/dists/trixie-broken/Release
+  printf "Package: whatever\nVersion: 1\n" > debian/dists/trixie-broken/main/binary-amd64/Packages'
+expect_fail "a suite on the branch with no signed index stops the publish" \
+  "no signed InRelease" publish_at "$remote" x "$stable_suite" "$stable" --dry-run
+
+mutate_branch "fixture: a suite signed by a key the image does not ship" "$broken"'
+  cp -a debian/dists/'"$stable_suite"' debian/dists/trixie-broken
+  GNUPGHOME='"$otherhome"' gpg --batch --yes --quiet --clearsign \
+    -o debian/dists/trixie-broken/InRelease debian/dists/trixie-broken/Release'
+expect_fail "a suite on the branch signed by a foreign key stops the publish" \
+  "does not verify against the shipped keyring" publish_at "$remote" x "$stable_suite" "$stable" --dry-run
+
+mutate_branch "fixture: a suite carrying an arm64 index" "$broken"'
+  cp -a debian/dists/'"$stable_suite"' debian/dists/trixie-broken
+  mkdir -p debian/dists/trixie-broken/main/binary-arm64
+  printf "Package: whatever\nVersion: 1\n" > debian/dists/trixie-broken/main/binary-arm64/Packages'
+expect_fail "a suite on the branch with an arm64 index stops the publish" \
+  "architectures Mori does not publish" publish_at "$remote" x "$stable_suite" "$stable" --dry-run
+
+mutate_branch "fixture: a suite whose index names a pool file the branch no longer serves" "$broken"'
+  cp -a debian/dists/'"$stable_suite"' debian/dists/trixie-broken
+  sed -i "s|^Filename: .*|Filename: pool/trixie-broken/main/gone/gone_1_amd64.deb|" \
+    debian/dists/trixie-broken/main/binary-amd64/Packages'
+expect_fail "a suite whose signed index names a pool file that is gone stops the publish" \
+  "the branch does not hold that file" publish_at "$remote" x "$stable_suite" "$stable" --dry-run
+
+# And the state that must still be accepted: with the unverifiable suite off the branch,
+# the same publish goes ahead - which is also what proves the four refusals above were
+# about the branch and not about the fixture.
+mutate_branch "fixture: the branch is clean again" "$broken"
+out="$(bash "$publisher" --branch archive "$remote" "$stable_suite" "$stable" 2>&1)" \
+  || bad "the publish was still refused after the broken suite came off the branch: $(head -c 220 <<<"$out" | tr '\n' ' ')"
+git clone -q --branch archive --single-branch "$remote" "$scratch/clone-clean"
+if [[ -d "$scratch/clone-clean/debian/dists/trixie-broken" ]]; then
+  bad "the publish carried the broken suite onto the branch it just replaced"
+else
+  ok "the clean publish carried nothing unverifiable onto the new tree"
+fi
+
+# A remote that cannot be read at all is the one state that must not be read as "the
+# branch is empty": publishing then would replace whatever is out there with only this
+# suite, which is the stranding this step exists to prevent, arriving through a network
+# failure rather than through a decision.
+expect_fail "a remote that cannot be read is refused instead of being treated as empty" \
+  "cannot read branch" publish_at "$scratch/not-a-repository.git" x "$suite" "$good" --dry-run
+expect_ok "--replace-all needs no branch to read, because it says the tree is being replaced" \
+  publish_at "$scratch/not-a-repository.git" x "$stable_suite" "$stable" --dry-run --replace-all
 
 say
 say "archive publisher: $passed passed, $failed failed"

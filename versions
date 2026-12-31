@@ -25,10 +25,13 @@ cutefish-compositor 1.0
 cutefish-computer-use 1.0
 cutefish-installer 1.0
 cutefish-webkit 2.54.6
-# The metapackage has no upstream, so its version *is* the Mori release version - which is
-# why a candidate writes its Debian pre-release marker here too: 1.4.0~rc1 is what
-# debian/cutefish-desktop/debian/changelog must carry, what /usr/lib/os-release prints, and
-# what debian/release-info says the archive offers. All three are checked against this line.
-cutefish-desktop 1.4.0~rc1
+# The metapackage has no upstream, so its version *is* the Mori release version, and this line
+# is the one the other two copies are checked against: the top version in
+# debian/cutefish-desktop/debian/changelog, which is what /usr/lib/os-release prints on an
+# installed system, and the version in debian/release-info, which is what the signed index says
+# is available. A pre-release writes Debian's ~ marker here as well - 1.4.0~rc1 - because the
+# tilde is what sorts a candidate *below* the release that supersedes it. 1.4.1 carries no
+# marker: it is that release, and dpkg already puts it above the candidate it follows.
+cutefish-desktop 1.4.1
 mori-archive-keyring 1
 mori-update 8

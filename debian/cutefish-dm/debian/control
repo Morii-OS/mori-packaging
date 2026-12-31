@@ -12,8 +12,14 @@ Homepage: https://github.com/Morii-OS/mori-display-manager
 
 Package: cutefish-dm
 Architecture: any
+# The session it starts is given XDG_RUNTIME_DIR and the bus that lives in it, which is how
+# an application that offers to remember a password reaches the keyring at all. That socket
+# is dbus-user-session's, so the package that opens the session is the one that has to insist
+# it is on the system: without it the address names nothing and the question comes back at
+# every start.
 Depends: adduser,
          cutefish-compositor,
+         dbus-user-session,
          ${misc:Depends},
          ${shlibs:Depends}
 Description: Mori OS display manager

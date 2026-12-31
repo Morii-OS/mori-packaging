@@ -23,6 +23,28 @@ publish="$tree/debian/publish.sh"
 keyring_dir="${MORI_LAB_KEYRING:-/root/.mori-keys/gnupg}"
 keyring_deb="${MORI_KEYRING_DEB:-$tree/debian/mori-archive-keyring_1_all.deb}"
 suite="${SUITE:-trixie-nightly}"
+# A channel is a suite said twice, so the fixtures below say the channel of the suite they are
+# published under. Hardcoding nightly here would mean that running this file against a stable
+# suite - which is what a release publish asks for - spent eight assertions refusing its own
+# fixtures and calling that a broken release.
+case "$suite" in
+  trixie-stable) suite_channel=stable; other_suite=trixie-nightly ;;
+  trixie-prerelease) suite_channel=prerelease; other_suite=trixie-stable ;;
+  *) suite_channel=nightly; other_suite=trixie-stable ;;
+esac
+# A channel that is not this suite's, for the refusals that need one.
+case "$suite_channel" in
+  stable) other_channel=nightly ;;
+  *) other_channel=stable ;;
+esac
+# The version shape this channel may carry. A candidate suite refuses a final version, because
+# dpkg only puts a release above the candidate that leads to it when that candidate carries a
+# ~ marker; a fixture written as 9.9.9 would be refused there for a reason that has nothing to
+# do with what the fixture is there to check.
+case "$suite_channel" in
+  prerelease) suite_version='9.9.9~rc1' ;;
+  *) suite_version='9.9.9' ;;
+esac
 
 passed=0
 failed=0
@@ -560,9 +582,9 @@ say "== step 6: what a release says about itself, and what publish refuses to sa
 prose="$scratch/prose-info"
 cat > "$prose" <<EOF
 suite: $suite
-version: 9.9.9
+version: $suite_version
 name: Mori OS 9.9.9 Prose
-channel: nightly
+channel: $suite_channel
 notes: https://github.com/Morii-OS/mori-os/releases/tag/morios-9.9.9
 date: 2026-12-29
 intro: The release that describes itself.
@@ -604,7 +626,7 @@ fi
 # Too many lines, too long a line, too long an intro. Each has to be said out loud, because
 # each would otherwise publish as a release note the page cannot show.
 other_release_info() {  # <file> <extra lines...>
-  { printf 'suite: %s\nversion: 9.9.9\nname: Mori OS 9.9.9 Fixture\n' "$suite"
+  { printf 'suite: %s\nversion: %s\nname: Mori OS 9.9.9 Fixture\n' "$suite" "$suite_version"
     printf 'notes: https://github.com/Morii-OS/mori-os/releases/tag/morios-9.9.9\n'
     printf 'date: 2026-12-29\n'; shift; printf '%s\n' "$@"; } > "$1"
 }
@@ -633,7 +655,7 @@ done
 # A release-info staged for another suite stamps no identity at all, and that includes the
 # prose: a line written for trixie-stable must not be attached to the archive beside it.
 other_release_info "$scratch/other-suite" "feature: A line that belongs to another suite"
-sed -i "s|^suite: .*|suite: trixie-stable|" "$scratch/other-suite"
+sed -i "s|^suite: .*|suite: $other_suite|" "$scratch/other-suite"
 expect_ok "a release-info for another suite still publishes" \
   bash "$publish" --release-info "$scratch/other-suite" "$suite" "$scratch/repo-elsewhere" "$scratch/out-1"
 stamped="$(grep -c '^Mori-' "$scratch/repo-elsewhere/dists/$suite/Release" || true)"
@@ -649,7 +671,7 @@ fi
 # machine on that suite declines to install. Each refusal is checked twice, once for the exit
 # status and once for the InRelease being absent, because a publish that complains and signs
 # anyway is the worst of the three outcomes.
-for wrong in "channel: stable suite: $suite" "channel: weekly suite: $suite"; do
+for wrong in "channel: $other_channel suite: $suite" "channel: weekly suite: $suite"; do
   key="${wrong%% *}"
   bad_value="${wrong#channel: }"
   bad_value="${bad_value%% suite:*}"
@@ -692,11 +714,24 @@ expect_ok "and the channel reaches the index it is signed into" \
 # system reads back out of the signature on the Software Update page; check-versions.sh reads
 # that file as text, while this publishes it, so what the shipped mori-update would be handed is
 # checked against what was staged rather than against a copy of the same words typed twice.
+#
+# The suite it is published into comes out of the staged file and not out of this test's
+# fixture suite, because a release identity belongs to the suite it is released into and the
+# two are not the same thing from 1.4.1 onwards: the tree stages its identity for
+# trixie-stable while the automatic builds publish trixie-nightly. Reading the suite from the
+# file is also the command a release actually runs, which is the thing worth proving.
 staged_info="$tree/debian/release-info"
-staged_repo="$scratch/repo-staged/dists/$suite/Release"
-expect_ok "the release identity staged in debian/release-info publishes" \
-  bash "$publish" --release-info "$staged_info" "$suite" "$scratch/repo-staged" "$scratch/out-1"
+staged_suite="$(sed -n 's/^suite:[[:space:]]*//p' "$staged_info" | head -1)"
 staged_version="$(sed -n 's/^version:[[:space:]]*//p' "$staged_info" | head -1)"
+if [[ -z "$staged_suite" ]]; then
+  bad "debian/release-info names the suite it is staged for"
+  staged_suite="$suite"
+else
+  ok "debian/release-info names the suite it is staged for ($staged_suite)"
+fi
+staged_repo="$scratch/repo-staged/dists/$staged_suite/Release"
+expect_ok "the release identity staged in debian/release-info publishes to $staged_suite" \
+  bash "$publish" --release-info "$staged_info" "$staged_suite" "$scratch/repo-staged" "$scratch/out-1"
 if [[ -n "$staged_version" ]] && grep -Fxq -- "Mori-Version: $staged_version" "$staged_repo"; then
   ok "the published index names the staged release ($staged_version)"
 else
@@ -730,6 +765,31 @@ for key in Feature Improvement Fix; do
     bad "the index numbered a ${lower} line debian/release-info does not hold"
   fi
 done
+
+# The same real file, published beside the suite it was not staged for, must stamp nothing -
+# the refusal the fixture above proves, proven against the identity a release would actually
+# move. This is the case that exists from 1.4.1: debian/release-info describes trixie-stable
+# while the nightly builds publish beside it, and an index for nightly carrying stable's
+# channel is an index every nightly machine then refuses to install from.
+if [[ "$staged_suite" != "$suite" ]]; then
+  expect_ok "publishing the staged identity beside $suite is not refused for that reason" \
+    bash "$publish" --release-info "$staged_info" "$suite" "$scratch/repo-staged-beside" "$scratch/out-1"
+  beside="$scratch/repo-staged-beside/dists/$suite/Release"
+  stamped="$(grep -c '^Mori-' "$beside" 2>/dev/null || true)"
+  if [[ "${stamped:-0}" != 0 ]]; then
+    bad "$suite carries $stamped Mori- lines from a release staged for $staged_suite:" \
+        "$(grep '^Mori-' "$beside" | tr '\n' ' ' | head -c 200)"
+  else
+    ok "the identity staged for $staged_suite stamped nothing on $suite"
+  fi
+  if [[ -s "$beside" ]]; then
+    ok "$suite still got its own index, without another suite's release in it"
+  else
+    bad "$suite: publishing beside the staged release left no index to serve"
+  fi
+else
+  ok "the staged release is staged for $suite, so there is no other suite to keep it out of"
+fi
 
 say
 say "publish.sh: $passed passed, $failed failed"
