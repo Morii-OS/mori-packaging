@@ -100,6 +100,118 @@ def suite_of_channel(channel):
     return CHANNELS.get(channel, '')
 
 
+def mori_source_files(path):
+    """Every deb822 file that could be the one this machine reads Mori's packages from.
+
+    `path' is where mori-archive-keyring installs Mori's source and the file the error
+    messages name. The whole directory is read as well, because the suite a machine
+    follows is whatever apt is configured with, and nothing stops an image, an admin or a
+    person putting Mori's source in a second file or naming the first something else.
+    Reading only the one path is how a machine that was moved to stable went on being
+    told there is no source for nightly.
+    """
+    files = []
+    if os.path.isfile(path):
+        files.append(path)
+    directory = os.path.dirname(path) or '.'
+    try:
+        names = sorted(os.listdir(directory))
+    except OSError:
+        return files
+    for name in names:
+        if not name.endswith('.sources'):
+            continue
+        full = os.path.join(directory, name)
+        if full not in files and os.path.isfile(full):
+            files.append(full)
+    return files
+
+
+def suites_in(path, config, is_moris_own=False):
+    """The suites one deb822 file configures, in the order it names them.
+
+    Only Mori's own stanzas count. A stanza is Mori's when it is signed by the keyring
+    this updater trusts, which is the same test plan_upgrade() applies before it believes a
+    source; Debian's own source lives in the same directory and names a suite that is not
+    one Mori publishes, and reading that as "the suite this machine follows" would put a
+    machine on a channel that does not exist. A stanza with no Signed-By counts only in the
+    file this package installs, because Mori's own file always names its keyring and an
+    unsigned stanza in some other file is not evidence about Mori.
+    """
+    try:
+        found_stanzas = read_deb822(path)
+    except OSError:
+        return []
+    keyring = os.path.abspath(config['keyring'])
+    found = []
+    for stanza in found_stanzas:
+        if first(stanza, 'TYPES', 'deb').split() != ['deb']:
+            continue
+        signed = first(stanza, 'SIGNED-BY', option(stanza, 'SIGNED-BY', '') or '')
+        if signed and os.path.abspath(signed) != keyring:
+            continue
+        if not signed and not is_moris_own:
+            continue
+        for suite in (first(stanza, 'SUITES') or first(stanza, 'SUITE')).split():
+            if suite not in found:
+                found.append(suite)
+    return found
+
+
+def configured_suites(config):
+    """Every suite the installed apt sources name for Mori, in the order they appear.
+
+    Empty when nothing on the machine is configured to read a Mori archive.
+    """
+    own = os.path.abspath(config['sources'])
+    found = []
+    for path in mori_source_files(config['sources']):
+        for suite in suites_in(path, config, is_moris_own=os.path.abspath(path) == own):
+            if suite not in found:
+                found.append(suite)
+    return found
+
+
+def configured_suite(config):
+    """The suite this machine is actually configured to read Mori's packages from.
+
+    A suite Mori publishes a channel for wins over one it does not, so a machine that
+    somehow names both is read as being on the channel it can be told about. '' when the
+    machine names no Mori source at all.
+    """
+    found = configured_suites(config)
+    for suite in found:
+        if channel_of_suite(suite):
+            return suite
+    return found[0] if found else ''
+
+
+def no_source_message(config):
+    """Why no source was found, said in terms of what the machine really has.
+
+    "no apt source for suite X" on its own is a sentence a person cannot act on when the
+    machine does have a Mori source and it simply names a different suite - which is the
+    usual reason for it, and the one that used to read as a broken archive.
+    """
+    where = config['sources']
+    named = configured_suites(config)
+    if not os.path.isfile(where):
+        where = '%s (which is not installed)' % where
+    if not named:
+        return ('no apt source for suite %s in %s: no Mori source signed by %s is '
+                'configured anywhere in %s'
+                % (config['suite'], where, config['keyring'],
+                   os.path.dirname(where) or '.'))
+    if getattr(config, 'suite_source', 'config') == 'apt':
+        # Cannot happen while the suite is derived, and is not pretended about if it
+        # ever does: say what was read rather than blame the machine.
+        return ('no apt source for suite %s in %s, although the Mori sources there name %s'
+                % (config['suite'], where, ', '.join(named)))
+    return ('no apt source for suite %s in %s. The Mori sources there name %s, and the '
+            'suite was set explicitly, so it was kept: drop that setting to follow %s'
+            % (config['suite'], where, ', '.join(named), ', '.join(named)))
+
+
 def version_kind(version):
     """'prerelease' or 'release', by what the version string itself says.
 
@@ -281,6 +393,9 @@ class Config:
     def __init__(self, path=None, overrides=None):
         self.path = path
         self.values = dict(self.DEFAULTS)
+        # Which settings something *named*, as opposed to being left at what this program
+        # was built with. The suite is the one that has to know the difference.
+        named = set()
         if path and os.path.exists(path):
             try:
                 with open(path) as handle:
@@ -294,9 +409,37 @@ class Config:
                 raise Failure('%s names settings this mori-update does not know: %s'
                               % (path, ', '.join(unknown)))
             self.values.update(loaded)
+            named |= set(loaded)
         if overrides:
             self.values.update(overrides)
+            named |= set(overrides)
+        self._settle_suite('suite' in named)
         self._settle_channel()
+
+    def _settle_suite(self, named):
+        """Make the suite the machine's own fact rather than this program's default.
+
+        DEFAULTS names the channel a fresh image is built following, and it stops being
+        true the moment the machine moves channel - which is what every install that was
+        pointed at a release candidate or at a published release has done. An updater that
+        went on asking for the built-in suite answered a person on stable with "no apt
+        source for suite trixie-nightly", which reads as a broken archive and is a stale
+        default; the desktop showed the suite of a channel the machine had left.
+
+        So the suite is read from the apt sources apt itself is using, unless the config
+        file or the command line named one. An explicit suite stays authoritative, because
+        that is how a test aims the updater at a scratch archive and how an admin pins a
+        machine. `suite_source' records which of the two it was, so a report can say where
+        its answer came from instead of asserting one.
+        """
+        self.suite_source = 'config' if named else 'default'
+        if named:
+            return
+        found = configured_suite(self.values)
+        if not found:
+            return
+        self.suite_source = 'apt'
+        self.values['suite'] = found
 
     def _settle_channel(self):
         """Make `channel' and `suite' one fact rather than two that can drift.
@@ -906,8 +1049,7 @@ def plan_upgrade(config, sources=None):
     candidates = sources if sources is not None else \
         sources_from(config['sources'], config)
     if not candidates:
-        raise Blocked('no apt source for suite %s in %s'
-                      % (config['suite'], config['sources']))
+        raise Blocked(no_source_message(config))
     failures = []
     for source in candidates:
         if source.architectures and config['architecture'] not in source.architectures:
@@ -1195,6 +1337,12 @@ def status_payload(config):
         'time': now(),
         'status': 'error',
         'suite': config['suite'],
+        # Where the suite came from: read off the machine's own apt sources ('apt'), named
+        # on purpose in the config or on the command line ('config'), or, when nothing
+        # names a Mori source, this program's built-in default ('default'). A desktop that
+        # says which channel a machine follows has to be able to say how it knows.
+        'suite_source': getattr(config, 'suite_source', 'config'),
+        'configured_suites': configured_suites(config),
         # The channel is stated apart from the suite because they are two different
         # sentences. The suite is where the packages come from; the channel is what Mori
         # promises about them, and it is the one a person chooses. Empty means the
@@ -1355,7 +1503,11 @@ def command_status(config, args):
         print('archive:     %s' % (payload['archive'] or 'none reading'))
         print('key:         %s (signed by %s)' % (payload['fingerprint'] or 'unknown',
                                                   payload['signer'] or 'nothing'))
-        print('suite:       %s / %s' % (payload['suite'], payload['architecture']))
+        print('suite:       %s / %s  (from %s)'
+              % (payload['suite'], payload['architecture'],
+                 {'apt': "this machine's apt sources",
+                  'config': 'the config or the command line'}.get(
+                     payload.get('suite_source', 'config'), 'the built-in default')))
         print('channel:     %s' % (payload['channel']
                                    or 'none: suite %s is not one Mori publishes'
                                    % payload['suite']))
@@ -1437,7 +1589,16 @@ def command_channels(config, args):
     print('this machine   %s' % (config['channel']
                                  or 'no channel: suite %s is not one Mori publishes'
                                  % config['suite']))
-    print('suite          %s' % config['suite'])
+    print('suite          %s  (read from %s)'
+          % (config['suite'],
+             "this machine's own apt sources"
+             if getattr(config, 'suite_source', 'config') == 'apt' else
+             'an explicit setting' if getattr(config, 'suite_source', 'config') == 'config'
+             else 'the built-in default: nothing here names a Mori source'))
+    named = configured_suites(config)
+    if len(named) > 1:
+        print('               %s names more than one Mori suite (%s); the first is the one '
+              'this follows' % (config['sources'], ', '.join(named)))
     print('')
     print('%-15s %-19s %s' % ('channel', 'suite', 'what it carries'))
     for name in CHANNEL_ORDER:
@@ -1459,8 +1620,7 @@ def command_verify(config, args):
     """Proves the metadata chain, and says what each step actually checked."""
     sources = sources_from(config['sources'], config)
     if not sources:
-        raise Blocked('no apt source for suite %s in %s'
-                      % (config['suite'], config['sources']))
+        raise Blocked(no_source_message(config))
     last = None
     for source in sources:
         metadata = Metadata(source, config)
