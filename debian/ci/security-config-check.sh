@@ -356,14 +356,59 @@ cfg = json.load(open(sys.argv[1]))
 print(cfg.get("suite", "-"), cfg.get("architecture", "-"), cfg.get("component", "-"))
 PY
 )"
-want_suite="$(awk -F': *' '/^suite:/ { print $2; exit }' "$tree/debian/release-info" 2>/dev/null)"
 want_arch="amd64"
-if [[ -z "$want_suite" ]]; then
-  bad "debian/release-info names a suite for the updater to be configured with"
-elif [[ "$c_suite" == "$want_suite" ]]; then
-  ok "the updater is configured for the released suite ($c_suite)"
+# Which archive an installed machine follows is written down twice on that machine, and both
+# halves have to answer the same question: /etc/mori-update/config.json, which the updater
+# reads, and the Suites: field of the apt source mori-archive-keyring installs, which apt
+# reads. mori-update's sources_from() looks for an apt source naming exactly its own suite and
+# refuses to update when it finds none, so a machine whose two answers differ is a machine
+# that cannot be updated at all. That pairing is the one checked here, because both files are
+# installed on the same system and one of them is what the trust anchor points at.
+#
+# What is deliberately not required is that the updater's suite equal the suite
+# debian/release-info happens to be staged for. That file describes the release a publish
+# writes into an index - 1.4.1 names trixie-stable - while the shipped suite says what a
+# machine should follow by default, and someone already on nightly has to leave nightly by an
+# act rather than by an update landing on their disk. The two differing is the design of
+# channels, not a hole in the configuration; what must not differ is the updater and the apt
+# source standing on the same machine.
+keyring_sources="$tree/debian/mori-archive-keyring/etc/apt/sources.list.d/mori-os.sources"
+k_suite="$(awk '/^Suites:/{print $2}' "$keyring_sources" 2>/dev/null | head -1)"
+published_suites=" trixie-stable trixie-prerelease trixie-nightly "
+if [[ -z "$k_suite" ]]; then
+  bad "the shipped apt source names the suite a fresh install follows"
+elif [[ "$c_suite" == "$k_suite" ]]; then
+  ok "the updater and the shipped apt source name the same suite ($c_suite)"
 else
-  bad "the updater is configured for the released suite: config.json says $c_suite, debian/release-info says $want_suite. Two answers to \"which archive am I\" is one too many"
+  bad "the updater and the shipped apt source name different suites: config.json says $c_suite," \
+      "mori-os.sources says $k_suite. The updater finds no source for its own suite and refuses to update"
+fi
+if [[ "$published_suites" == *" $c_suite "* ]]; then
+  ok "the suite a fresh install follows ($c_suite) is one Mori publishes"
+else
+  bad "the suite a fresh install follows is one Mori publishes, found '${c_suite:-none}'"
+fi
+
+# The pair a publish stamps into the signed index, checked the way mori-update reads it: the
+# updater compares the channel in the index with the suite its own apt source names and stops
+# when the two disagree, so a release staged as one channel for another suite's index is an
+# archive every machine on that suite declines to install from.
+want_suite="$(sed -n 's/^suite:[[:space:]]*//p' "$tree/debian/release-info" 2>/dev/null | head -1)"
+want_channel="$(sed -n 's/^channel:[[:space:]]*//p' "$tree/debian/release-info" 2>/dev/null | head -1)"
+case "$want_suite" in
+  trixie-stable) expected_channel=stable ;;
+  trixie-prerelease) expected_channel=prerelease ;;
+  trixie-nightly) expected_channel=nightly ;;
+  *) expected_channel= ;;
+esac
+if [[ -z "$want_suite" ]]; then
+  bad "debian/release-info names the suite its release publishes into"
+elif [[ -z "$expected_channel" ]]; then
+  bad "debian/release-info stages a release for suite $want_suite, which Mori does not publish"
+elif [[ -n "$want_channel" && "$want_channel" != "$expected_channel" ]]; then
+  bad "debian/release-info stages channel $want_channel for suite $want_suite, which is the $expected_channel channel"
+else
+  ok "the staged release names channel ${want_channel:-$expected_channel} for suite $want_suite"
 fi
 if [[ "$c_arch" == "$want_arch" ]]; then
   ok "the updater is configured for $want_arch only"
