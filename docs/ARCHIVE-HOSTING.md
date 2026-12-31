@@ -136,10 +136,16 @@ consume a sixth of per month.
     published suites, whether old `pool` entries are ever removed. The archive branch is one
     orphan commit replaced wholesale, so retention here means "whatever the last publish
     contained" - there is no `--delete` to reason about, and no old `pool` file survives a
-    publish that stopped naming it. That is simpler than an object store, and it carries a hard
-    constraint: **a publish must never drop a `.deb` a released ISO still expects to fetch**,
-    because the branch keeps no older copy. `publish-archive.sh` cannot know what an image was
-    built against, so this one is a human rule until the archive moves somewhere with history.
+    publish that stopped naming it. Within that, publishing one suite carries the suites the
+    branch already holds forward with it, indexes byte for byte and pool files as those
+    indexes name them, because a machine follows one suite and must not lose it the day
+    another channel is released; `--replace-all` is the opt out, and it prints what it drops.
+    Carrying stops rather than guessing when a suite on the branch cannot be verified. That is
+    simpler than an object store, and it carries a hard constraint: **a publish must never drop
+    a `.deb` a released ISO still expects to fetch**, because the branch keeps no older copy -
+    a suite carried forward keeps only what its own signed indexes name.
+    `publish-archive.sh` cannot know what an image was built against, so this one is a human
+    rule until the archive moves somewhere with history.
   - `publish-archive.sh` does re-hash every `.deb` against `Packages` before pushing, and
     `debian/ci/archive-live-check.sh` re-hashes every served file against the signed index after
     it. `debian/ci/test-publish.sh` additionally proves the served indexes hash to what the
