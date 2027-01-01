@@ -33,7 +33,9 @@ cutefish-webkit 2.54.6
 # tilde is what sorts a candidate *below* the release that supersedes it. 1.4.1 carries no
 # marker: it is that release, and dpkg already puts it above the candidate it follows. 1.4.2 is
 # the second release on the stable channel, and it follows 1.4.1 the same ordinary way: no
-# marker, no pin, and no machine needing a downgrade to receive it.
-cutefish-desktop 1.4.2
+# marker, no pin, and no machine needing a downgrade to receive it. 1.4.3 follows 1.4.2 the
+# same ordinary way: it is the release that fixes how a login becomes a desktop, and it is
+# offered to every 1.4.2 machine as an update rather than as something to reinstall.
+cutefish-desktop 1.4.3
 mori-archive-keyring 1
 mori-update 8

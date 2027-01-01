@@ -1,3 +1,71 @@
+cutefish-desktop (1.4.3) UNRELEASED; urgency=medium
+
+  [ Mori OS ]
+  * Mori OS 1.4.3, the third stable release of the 1.4 desktop, and the one that fixes how a
+    login becomes a desktop. It carries 1.4.2 forward unchanged - the Control Center's body, the
+    application tiles, the font order, what Software Update says about the machine it runs on -
+    and spends itself on the session that has to work before any of that is visible. The version
+    carries no Debian ~ marker because it is not a pre-release: dpkg already puts it above 1.4.2,
+    so a machine on 1.4.2 is offered it as an ordinary update, with nothing removed from the
+    archive, no pin and no downgrade. Every line below has a test, a measurement or a run behind
+    it, and the run is a disposable Debian 13 guest built from these packages rather than a
+    person's own laptop: suspend and resume, a fingerprint reader and a second GPU stay that
+    machine's own report, and no line here speaks for them.
+  * A login that reaches the desktop it was asked for. Through 1.4.2 a machine could sit on a
+    text console after its password was accepted, and a machine that did get a desktop got one
+    whose top bar answered nothing, whose Control Center never appeared and whose Settings would
+    not open. The core dump says why: the session compositor aborted inside sd-bus with
+    "Assertion 'bus->rbuffer_size >= size' failed at src/libsystemd/sd-bus/bus-socket.c:1335",
+    and the frames under it were the toolkit's thread pool running a blocking D-Bus call - the
+    Control Center's probe for org.freedesktop.ScreenSaver - on a worker thread, inside a
+    connection the event loop owns. Two threads read and wrote one socket, a reply's length
+    outran the buffer, and sd-bus took the process down with it; everything after that - the
+    services name nobody owned, the file manager exiting 15, the greeter's compositor left as
+    the only one - was that abort seen from further away. It is fixed at both ends: the toolkit
+    now keeps one connection per loop and refuses a blocking call made off that loop, answering
+    it with org.freedesktop.DBus.Error.Disconnected and a warning that names the call, and the
+    compositor's probes for the screen saver and night light ask asynchronously, as the rest of
+    the shell already did. A session that starts is therefore a session whose shell components
+    each got the globals they need, and a bus that dies is replaced rather than argued with.
+  * The session is asked for the way a session actually appears. The shell's bus names are asked
+    for until the bus grants them instead of once, at a moment when it may not yet be ready; a
+    compositor that has stopped displaying gives up the DRM master, so the next one can take the
+    screen; and the display manager waits for a session that has become controllable rather than
+    for a fixed number of milliseconds, reads the graphics mode back after setting it, and
+    re-asserts it after the splash and the greeter have had their turn. A login that was lost to
+    a race is now a login that waits for the race.
+  * The Control Center a machine gets without asking for anything is the connected body of the
+    reference sheet. The body was already there - groups, pills, the necks that join them, glass
+    cut to the union rather than to a rectangle - but only a look file could ask for it, and no
+    Mori repository ships a look file, so every machine was drawing a tray of loose modules
+    instead. The default is now the body, and a look that wants the tray says "separate". Its
+    proportions come off the sheet rather than out of an opinion: the body's groups, its two
+    gaps and the room above the power row are asserted as ratios of the measured reference width
+    in controlcenter_groups_test.cpp, the power row is the slimmest thing in the body because
+    that is what was asked for, and the rim along the body's outline is two pixels wide and some
+    28 levels brighter than the fill beside it, which is what measuring the sheet's edge gave.
+    The power row's hover is a lens - a circle wider than its glyph that grows into place - where
+    it was a plate behind the glyph.
+  * The shell's marks are one set of glyphs. The menu bar's indicators, the Control Center's
+    tiles and the Settings sidebar's icons are checked by scripts that run as tests: one canvas,
+    one stroke weight, one ink, two matching tones, no editor leftovers. They arrived from
+    several icon sets with five canvases and four weights, which is the kind of thing a desktop
+    accumulates and nobody notices, so the rule is a script rather than a review.
+  * A session starts its text at Semibold, which is the weight the interface is drawn at, and
+    the Fonts page decides: Regular, Semibold or Bold, remembered with the rest of the
+    appearance so the type a person set is the type they wake up to. SF Pro is still only asked
+    for - named ahead of the faces that used to be reached for, never copied, fetched or
+    redistributed, because the Apple Font License forbids it, and an absent face falls back
+    exactly as it did.
+  * Settings has a Control Center page, and it is the panel's rather than a list invented for
+    the page. One row per card the panel can hold, in the panel's order, showing what shell.conf
+    says about it, greyed where the machine has nothing for it - no backlight, no adapter, no
+    privacy service - and a click on a row or on its switch is exactly one setCardShown for that
+    card and that state. The page leaves shell.conf to the panel, so the desktop on the screen
+    and the page describing it cannot end up disagreeing.
+
+ -- Mori OS <devel@morii-os.invalid>  Fri, 01 Jan 2027 09:00:00 +0000
+
 cutefish-desktop (1.4.2) UNRELEASED; urgency=medium
 
   [ Mori OS ]

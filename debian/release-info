@@ -44,33 +44,34 @@
 # than compiled into the Settings application or fetched from a web page.
 
 suite: trixie-stable
-version: 1.4.2
-name: Mori OS 1.4.2
+version: 1.4.3
+name: Mori OS 1.4.3
 channel: stable
-notes: https://github.com/Morii-OS/mori-os/releases/tag/morios-1.4.2
-date: 2026-12-31
+notes: https://github.com/Morii-OS/mori-os/releases/tag/morios-1.4.3
+date: 2027-01-01
 
-# Mori 1.4.2 is the second release published on the stable channel. It follows 1.4.1 the way an
-# update follows an update: no Debian ~ marker, no pin, nothing removed from the archive, and no
-# machine needing a downgrade to receive it. Every line below is something an installed machine
-# can check for itself, and the run behind each one is a disposable Debian 13 guest built from
-# these packages - not a person's laptop, whose suspend, fingerprint reader and second GPU remain
-# that machine's own report.
+# Mori 1.4.3 is the third release published on the stable channel and the one that fixes how a
+# login becomes a desktop. It follows 1.4.2 the way an update follows an update: no Debian ~
+# marker, no pin, nothing removed from the archive, and no machine needing a downgrade to receive
+# it. Every line below is something an installed machine can check for itself, and the run behind
+# each one is a disposable Debian 13 guest built from these packages under TCG - not a person's
+# laptop, whose suspend, fingerprint reader and second GPU remain that machine's own report.
 #
-# 1.4.2 spends itself on what a person looks at most: the Control Center became one body of glass
-# rather than a tray of cards, the application tiles took the compositions their reference sheet
-# shows, the system font asks for SF Pro before anything else, and Software Update now names the
-# archive the machine is really configured to read instead of the one the release file claims.
+# On 1.4.2 a login could end on a text console, or on a desktop whose top bar answered nothing,
+# because the Control Center asked the bus a question from a worker thread and sd-bus took the
+# compositor down with it. The toolkit now keeps one connection per loop and refuses that call by
+# name, and the shell's own probes ask asynchronously. Around that fix: the Control Center a
+# machine gets without asking for anything is the connected body of its reference sheet, the
+# shell's marks are checked as one set of glyphs, and a session starts its text at Semibold.
 
-intro: Mori 1.4.2 is the second stable release of the 1.4 desktop: the Control Center became one body of glass, the application tiles took the shapes their reference shows them in, the system font asks for SF Pro first, and Software Update names the archive this machine actually reads.
-feature: Software Update says when the suite a machine reads last changed, beside the release that suite answers to.
-feature: The Control Center's glass is cut to the body itself - groups, pills and the necks joining them - rather than a rectangle behind a tray of cards.
-improvement: The Control Center is one body: rounded groups joined by necks, the same room kept at all four edges, and a control the machine cannot answer for left out rather than drawn dead.
-improvement: The panel assembles from the top down on its glass's own clock, and someone who asked for less motion is shown it whole, where it belongs.
-improvement: The dock's background is held by the middle of the icons it carries, so it grows equally on both sides and never turns thinner than the row.
-improvement: Every corner the shell draws comes from one scale. A component that owns a radius of its own fails the build, with one recorded exception.
-improvement: Application tiles took their reference's composition, and preferences-system and applications-system became one glyph rather than two different tiles.
-improvement: The system font asks for SF Pro first and installs nothing to get it: an absent face falls back as it did, and a font already chosen stays chosen.
-fix: Software Update named the suite the release file claimed rather than the one the machine reads, so an installation following nightly could be told it was on stable.
-fix: The dock's thickness control let the background be made thinner than the icons standing in it. It stops at 32, where the row would hang over its own glass.
-fix: The Control Center kept its room at the sides and at the bottom but none above itself, so the body stood flush against the top of its window. The inset now holds all four ways.
+intro: Mori 1.4.3 is the third stable release of the 1.4 desktop: a login now reaches the desktop it was asked for, the Control Center a machine gets by default is the connected body of its reference sheet, the shell's marks are one set of glyphs, and text starts at Semibold.
+feature: Settings has a Control Center page - one row per card the panel can hold, greyed where the machine has nothing for it, one setCardShown for the card and the state per click.
+feature: A look can ask for the tray of loose modules back with "modules": "separate"; the connected body is what a machine gets without asking for anything.
+improvement: The Control Center's groups, gaps and the room above its power row are asserted as ratios of the measured reference sheet, and its rim is the two-pixel line that measuring the sheet's edge gave.
+improvement: The power row is slimmer than the sheet has it, and its hover is a lens that grows around the glyph rather than a plate behind it.
+improvement: The menu bar's indicators, the Control Center's tiles and the Settings sidebar's icons are checked as one set - one canvas, one weight, one ink, no editor leftovers.
+improvement: A session starts its text at Semibold, and the Fonts page's Regular/Semibold/Bold choice is remembered with the rest of the appearance.
+fix: A login could end on a text console, or on a desktop whose top bar, Control Center and Settings never answered, because the session compositor aborted inside sd-bus.
+fix: A blocking D-Bus call made off the event loop is refused with a named error and a warning that says which call, instead of corrupting the connection carrying it.
+fix: The shell's bus names are asked for until the bus grants them, so a session that started before the bus was ready no longer ends up with no services, no dock and no panel.
+fix: A compositor that stopped displaying gives up the DRM master, and the display manager waits for a session that became controllable rather than for a fixed pause.
