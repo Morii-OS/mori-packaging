@@ -1,5 +1,13 @@
 /out/
 
+# Publish scratch, in-tree. `debian/fetch-published.sh` lays the carried-over suite out under
+# published/ and `debian/publish.sh` writes the new tree to repo/, so both hold .deb files whose
+# names are decided upstream. The extension rules below catch most of them; these two directories
+# are the whole answer, because a `.orig.tar.gz` with a non-xz suffix — which ghostty-vt has —
+# otherwise sits in `git status` looking like a file somebody meant to add.
+/published/
+/repo/
+
 # Build output, never source. A .deb or .tar.xz committed by accident cannot be taken out
 # of the repository again without rewriting history, which this project does not do.
 *.deb
