@@ -1,3 +1,51 @@
+cutefish-desktop (1.4.4) UNRELEASED; urgency=medium
+
+  [ Mori OS ]
+  * Mori OS 1.4.4, the fourth stable release of the 1.4 desktop, and the one that makes the dock
+    do what its own controls say. It carries 1.4.3 forward unchanged - the login that reaches its
+    session, the Control Center's connected body, the semibold default, the glyphs gathered into
+    one set - and spends itself on the three numbers a person moves on the Dock page and on the
+    one icon no icon theme could reach. The version carries no Debian ~ marker because it is not a
+    pre-release: dpkg already puts it above 1.4.3, so a machine on 1.4.3 is offered it as an
+    ordinary update, with nothing removed from the archive, no pin and no downgrade.
+  * The placement control is the gap it names. The container was held by a middle taken from the
+    container the base icons once drew, so a thinner glass floated away from the edge instead of
+    closing on it: at the sizes this machine keeps - icons of 47 in a container of 59 - the dock
+    stood 13 px above the bottom of the screen with the slider at its minimum, and a container
+    thicker than that baseline was pulled onto the edge and lost the gap it had been set to keep.
+    The container's screen-side edge now lies on the number a person sets, at every thickness, and
+    the smallest number puts the glass on the edge of the screen. The work area follows the glass
+    rather than the number, so a floating dock reserves the ground in front of it and nothing else.
+  * The icons stay in the middle of their glass. Below the container the icons draw for themselves
+    the thinning came off one side, so the row slid inside its own glass as the number moved: 5 px
+    from one edge and 7 from the other at the proportions this machine keeps, 8 and 16 at icons of
+    54 in a container of 78. The ground is shared in equal halves now, with the running dot's room
+    kept under the row and the dot's gap giving way before the glass does, so a dock closed down
+    onto its icons pulls its dot up to them rather than pushing the row off the edge. The container
+    the icons draw for themselves keeps the insets it has always had, and a sweep of icon sizes
+    8 through 220 at their own container shows that no pixel moved - which is what an upgrade of a
+    dock nobody resized depends on.
+  * An icon theme can brand the dock's launcher button. The button was the one icon on the dock
+    read by path rather than by name: /usr/share/cutefish-compositor/shell/launchpad.svg, a file
+    the compositor owns. A theme with its own Launchpad art could therefore reach it only by
+    overwriting that file, which the compositor's next upgrade puts back, so the branding was worth
+    exactly one release. The button looks the name launchpad up in the icon theme now and falls
+    back to the shipped drawing when the theme has nothing to say, so a theme brands it by shipping
+    an icon, and a machine that never heard of that theme shows exactly what it showed before. The
+    uneven distance at the two ends of the row that started this work was measured and is not the
+    geometry: a glyph with padding built into its own canvas reads as more ground than the dock
+    actually keeps, and the row the shell lays out is now asserted equal at both ends.
+  * What is claimed here and what is not. The geometry rules are asserted by the shell's own
+    suites: the edge rule across the whole placement range, the row's centring over the whole icon
+    by background grid, the strut that follows the glass, and the launcher's choice against two
+    temporary icon themes. The measurements came off the developer's own laptop, which is the
+    machine both bugs were reported from, and a frame rendered by a headless compositor shows the
+    glass flush at the minimum placement with the row centred. No guest run of the upgrade from
+    1.4.3 is claimed by these words, and none is needed to read them: what an install sees after
+    its own update is that install's report.
+
+ -- Mori OS <devel@morii-os.invalid>  Sat, 02 Jan 2027 12:00:00 +0000
+
 cutefish-desktop (1.4.3) UNRELEASED; urgency=medium
 
   [ Mori OS ]

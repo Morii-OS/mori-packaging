@@ -44,34 +44,35 @@
 # than compiled into the Settings application or fetched from a web page.
 
 suite: trixie-stable
-version: 1.4.3
-name: Mori OS 1.4.3
+version: 1.4.4
+name: Mori OS 1.4.4
 channel: stable
-notes: https://github.com/Morii-OS/mori-os/releases/tag/morios-1.4.3
-date: 2027-01-01
+notes: https://github.com/Morii-OS/mori-os/releases/tag/morios-1.4.4
+date: 2027-01-02
 
-# Mori 1.4.3 is the third release published on the stable channel and the one that fixes how a
-# login becomes a desktop. It follows 1.4.2 the way an update follows an update: no Debian ~
-# marker, no pin, nothing removed from the archive, and no machine needing a downgrade to receive
-# it. Every line below is something an installed machine can check for itself, and the run behind
-# each one is a disposable Debian 13 guest built from these packages under TCG - not a person's
-# laptop, whose suspend, fingerprint reader and second GPU remain that machine's own report.
+# Mori 1.4.4 is the fourth release published on the stable channel and the one that makes the
+# dock do what its own controls say. It follows 1.4.3 the way an update follows an update: no
+# Debian ~ marker, no pin, nothing removed from the archive, and no machine needing a downgrade
+# to receive it. It carries 1.4.3's session, Control Center and type forward unchanged.
 #
-# On 1.4.2 a login could end on a text console, or on a desktop whose top bar answered nothing,
-# because the Control Center asked the bus a question from a worker thread and sd-bus took the
-# compositor down with it. The toolkit now keeps one connection per loop and refuses that call by
-# name, and the shell's own probes ask asynchronously. Around that fix: the Control Center a
-# machine gets without asking for anything is the connected body of its reference sheet, the
-# shell's marks are checked as one set of glyphs, and a session starts its text at Semibold.
+# Three numbers on the Dock page - icon size, background size, placement - and one icon that no
+# theme could reach. The placement control was not the gap it names: the container was held by a
+# middle taken from the container the base icons once drew, so a thin glass floated 13 px off the
+# bottom of the screen at its minimum. The thinning of the background came off one side, so the
+# row slid inside its own glass as the number moved. And the launcher button was read by file
+# path, which left a theme wanting its own Launchpad art with nothing to do but overwrite a file
+# the compositor owns and lose it at the next upgrade.
+#
+# These are geometry claims, and they are checked as geometry: the shell's own suites assert the
+# edge rule across the placement range, the row's centring over the whole icon-by-background grid,
+# and the launcher's choice against two temporary icon themes. The measurements came off the
+# developer's own laptop, which is the machine the two bugs were reported from, and a frame
+# rendered by a headless compositor shows the glass flush at the minimum placement with the row
+# centred. What an upgrade moves on any particular install is that install's own report.
 
-intro: Mori 1.4.3 is the third stable release of the 1.4 desktop: a login now reaches the desktop it was asked for, the Control Center a machine gets by default is the connected body of its reference sheet, the shell's marks are one set of glyphs, and text starts at Semibold.
-feature: Settings has a Control Center page - one row per card the panel can hold, greyed where the machine has nothing for it, one setCardShown for the card and the state per click.
-feature: A look can ask for the tray of loose modules back with "modules": "separate"; the connected body is what a machine gets without asking for anything.
-improvement: The Control Center's groups, gaps and the room above its power row are asserted as ratios of the measured reference sheet, and its rim is the two-pixel line that measuring the sheet's edge gave.
-improvement: The power row is slimmer than the sheet has it, and its hover is a lens that grows around the glyph rather than a plate behind it.
-improvement: The menu bar's indicators, the Control Center's tiles and the Settings sidebar's icons are checked as one set - one canvas, one weight, one ink, no editor leftovers.
-improvement: A session starts its text at Semibold, and the Fonts page's Regular/Semibold/Bold choice is remembered with the rest of the appearance.
-fix: A login could end on a text console, or on a desktop whose top bar, Control Center and Settings never answered, because the session compositor aborted inside sd-bus.
-fix: A blocking D-Bus call made off the event loop is refused with a named error and a warning that says which call, instead of corrupting the connection carrying it.
-fix: The shell's bus names are asked for until the bus grants them, so a session that started before the bus was ready no longer ends up with no services, no dock and no panel.
-fix: A compositor that stopped displaying gives up the DRM master, and the display manager waits for a session that became controllable rather than for a fixed pause.
+intro: Mori 1.4.4 is the fourth stable release of the 1.4 desktop: the dock's size, spacing and placement numbers are the pixels they name, and an icon theme can brand the launcher button.
+feature: An icon theme can brand the dock's launcher button - the button looks the name launchpad up in the theme and falls back to the shell's own drawing when the theme has none.
+improvement: The dock's background keeps its icons in the middle at every size the control can name: the ground is shared in equal halves, with the running dot's room kept under the row.
+improvement: A dock nobody resized moves no pixel - the container the icons draw for themselves keeps the insets it always had, checked for icon sizes 8 through 220.
+fix: The placement slider's number is the gap between the dock and the screen's edge at every thickness; its minimum left the glass 13 px above the bottom edge at the shipped sizes.
+fix: A container thinner than the icons' own dock spent its room on one side, so the row slid inside its own glass as the size moved - 5 px from one edge and 7 from the other here.

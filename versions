@@ -35,7 +35,10 @@ cutefish-webkit 2.54.6
 # the second release on the stable channel, and it follows 1.4.1 the same ordinary way: no
 # marker, no pin, and no machine needing a downgrade to receive it. 1.4.3 follows 1.4.2 the
 # same ordinary way: it is the release that fixes how a login becomes a desktop, and it is
-# offered to every 1.4.2 machine as an update rather than as something to reinstall.
-cutefish-desktop 1.4.3
+# offered to every 1.4.2 machine as an update rather than as something to reinstall. 1.4.4
+# follows 1.4.3 the same way again, and spends itself on the dock's own geometry: the three
+# numbers on the Dock page are the pixels they name, and an icon theme can brand the launcher
+# button by shipping an icon instead of overwriting a file the compositor owns.
+cutefish-desktop 1.4.4
 mori-archive-keyring 1
 mori-update 8
