@@ -75,6 +75,8 @@ gates=(
   "publish-archive|debs|a tree an installed Mori system accepts, and every broken tree refused before the push|debian/ci/test-publish-archive.sh"
   "iso-archive|debs|an installed image finds the archive, the keyring and the updater|debian/ci/test-iso-archive.sh"
   "live-archive|network|the bytes a client actually receives over HTTPS verify, and are retrievable anonymously|debian/ci/archive-live-check.sh"
+  "key-tooling|clone|the custody tooling restores the same key onto a new host, refuses a wrong or
+    unencrypted copy, re-locks a leaked passphrase, and never writes a secret into the tree|debian/ci/test-apt-key.sh"
   "key-custody|signing-host|the recorded fingerprint is the key on every client and on the archive, and revocation is refused|debian/ci/key-custody-check.sh"
   "migration|container|whichever upgrade this release performs: file-list parity plus the old-name upgrade when a rename is pending, or the same-name upgrade from the previous release when none is|debian/ci/migration-test.sh"
   "install|job|the whole index installs clean into a fresh Debian 13, dependency and conflict closure, an unsigned tree refused by the installed updater, and a credential store a session can reach|debian/ci/install-check.sh"
