@@ -19,9 +19,11 @@ if [ "$1" = "configure" ] || [ "$1" = "abort-upgrade" ] || [ "$1" = "abort-decon
 fi
 # End automatically added section
 
-# The dock's launcher button is a hardcoded asset inside cutefish-compositor, so
-# this package does not overwrite it unless the admin opts in. See
-# /etc/default/mori-mac-icon-theme.
+# cutefish-compositor 1.4.4 asks the icon theme for the name launchpad, so this
+# package's apps/*/launchpad.png reaches the dock's launcher button on its own.
+# This override is the fallback for a machine running an older compositor, and it
+# stays off by default because the file it rewrites belongs to another package.
+# See /etc/default/mori-mac-icon-theme.
 if [ "$1" = "configure" ] && [ "${LAUNCHPAD_OVERRIDE:-0}" = 1 ]; then
 	target=/usr/share/cutefish-compositor/shell/launchpad.svg
 	if [ -f "$target" ] && [ -f "$SHARE/launchpad.svg" ]; then
