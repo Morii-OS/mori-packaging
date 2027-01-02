@@ -10,9 +10,10 @@ cutefish-desktop (1.4.4) UNRELEASED; urgency=medium
     ordinary update, with nothing removed from the archive, no pin and no downgrade.
   * The placement control is the gap it names. The container was held by a middle taken from the
     container the base icons once drew, so a thinner glass floated away from the edge instead of
-    closing on it: at the sizes this machine keeps - icons of 47 in a container of 59 - the dock
-    stood 13 px above the bottom of the screen with the slider at its minimum, and a container
-    thicker than that baseline was pulled onto the edge and lost the gap it had been set to keep.
+    closing on it: at the sizes this machine keeps - icons of 47 in a container of 59 - the glass
+    stood 17 px above the bottom of the screen with the slider at its minimum, counted off a
+    picture of the 1.4.3 desktop it shipped on, and a container thicker than that baseline was
+    pulled onto the edge and lost the gap it had been set to keep.
     The container's screen-side edge now lies on the number a person sets, at every thickness, and
     the smallest number puts the glass on the edge of the screen. The work area follows the glass
     rather than the number, so a floating dock reserves the ground in front of it and nothing else.
@@ -38,11 +39,13 @@ cutefish-desktop (1.4.4) UNRELEASED; urgency=medium
   * What is claimed here and what is not. The geometry rules are asserted by the shell's own
     suites: the edge rule across the whole placement range, the row's centring over the whole icon
     by background grid, the strut that follows the glass, and the launcher's choice against two
-    temporary icon themes. The measurements came off the developer's own laptop, which is the
-    machine both bugs were reported from, and a frame rendered by a headless compositor shows the
-    glass flush at the minimum placement with the row centred. No guest run of the upgrade from
-    1.4.3 is claimed by these words, and none is needed to read them: what an install sees after
-    its own update is that install's report.
+    temporary icon themes. The before numbers are pixels counted off a picture of the developer's
+    own laptop, which is the machine both bugs were reported from: the glass 17 px above the bottom
+    of the screen at the minimum placement, the row 5 px from one side of its glass and 7 px from
+    the other. No 1.4.4 desktop has been booted, so nothing here claims one - and no picture of a
+    fixed dock is offered either, because a compositor run without a display exports no capture
+    service and cannot be photographed. What an install sees after its own update is that install's
+    report.
 
  -- Mori OS <devel@morii-os.invalid>  Sat, 02 Jan 2027 12:00:00 +0000
 
