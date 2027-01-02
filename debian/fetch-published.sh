@@ -5,7 +5,9 @@
 # Downloads what a published suite holds for the named projects, their sources
 # and their binary packages for every architecture, laid out as the suite's
 # pool is, for debian/publish.sh --add. Each file is checked against the
-# SHA-256 the suite's indexes give it.
+# SHA-256 the suite's indexes give it, and a file that does not match is not
+# left where a publish would find it. See debian/vendored-sources.md for what
+# this does and does not establish about the suite itself.
 #
 #   debian/fetch-published.sh https://download.cutefish.org/debian trixie-nightly published/ settings clock
 set -Eeuo pipefail
@@ -70,9 +72,23 @@ for project in "$@"; do
   while read -r sha256 path; do
     [[ "$path" == *.deb ]] && debs=$((debs + 1))
     mkdir -p "$DEST/${path%/*}"
+    # Fetched under a name the suite's layout does not use, checked, and only then
+    # moved in: a file that fails the check must not be sitting in the pool for the
+    # next publish.sh to pick up, which is what an unchecked download into its final
+    # place would leave behind.
+    pending="$DEST/${path##*/}.pending"
     # The server's time, so that syncing the pool back finds the file unchanged.
-    curl -fsSLR -o "$DEST/$path" "$URL/$path"
-    echo "$sha256  $DEST/$path" | sha256sum --check --quiet
+    if ! curl -fsSLR -o "$pending" "$URL/$path"; then
+      rm -f "$pending"
+      echo "Error: $URL/$path is not there to fetch" >&2
+      exit 1
+    fi
+    if ! echo "$sha256  $pending" | sha256sum --check --quiet; then
+      rm -f "$pending"
+      echo "Error: $path is not the file the $SUITE index describes" >&2
+      exit 1
+    fi
+    mv -f "$pending" "$DEST/$path"
   done < <(awk -v source="$source" '$3 == source { print $1, $2 }' "$index" | sort -u)
 
   if (( debs == 0 )); then

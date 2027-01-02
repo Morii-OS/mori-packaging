@@ -240,19 +240,43 @@ mkdir -p "$OUT"
 # tarball, each other line a component of its name.
 fetch_upstream() {
   local pins="$PACKAGING/debian/$1/upstream" source="$2" upstream="$3"
-  local key name url sha256 file
-  key="$(awk '$1 == "minisign-key" { print $2 }' "$pins")"
+  local key name url sha256 file pending
   command -v minisign >/dev/null || { echo "Error: $1 needs minisign to check its tarballs" >&2; exit 1; }
+  [[ -r "$pins" ]] || { echo "Error: $pins is not there to read the tarballs from" >&2; exit 1; }
+  key="$(awk '$1 == "minisign-key" { print $2 }' "$pins")"
+  [[ -n "$key" ]] || { echo "Error: $pins pins no minisign key, so nothing can be signed by it" >&2; exit 1; }
   while read -r name url sha256; do
     [[ -z "$name" || "$name" == \#* || "$name" == minisign-key ]] && continue
     file="$OUT/${source}_$upstream.orig.tar.gz"
     [[ "$name" == orig ]] || file="$OUT/${source}_$upstream.orig-$name.tar.gz"
+    # A tarball already in OUT is not taken on trust: its signature is checked
+    # below either way, and it is only kept as it is if it hashes right now.
     if ! echo "$sha256  $file" | sha256sum --check --quiet --status 2>/dev/null; then
-      curl -fsSL -o "$file" "$url"
-      echo "$sha256  $file" | sha256sum --check --quiet
+      # Fetched under a name no build step looks for, checked, and only then moved
+      # in. A tarball downloaded straight into its final name stays there when the
+      # check fails, and unpack_upstream would untar bytes nobody verified.
+      pending="$file.pending"
+      if ! curl -fsSL -o "$pending" "$url"; then
+        rm -f "$pending"
+        echo "Error: $url is not there to fetch" >&2
+        exit 1
+      fi
+      if ! echo "$sha256  $pending" | sha256sum --check --quiet; then
+        rm -f "$pending"
+        echo "Error: $name of $source $upstream is not the file $pins describes" >&2
+        exit 1
+      fi
+      mv -f "$pending" "$file"
     fi
-    curl -fsSL -o "$file.minisig" "$url.minisig"
-    minisign -Vq -P "$key" -m "$file" -x "$file.minisig"
+    if ! curl -fsSL -o "$file.minisig" "$url.minisig"; then
+      rm -f "$file.minisig"
+      echo "Error: $url.minisig is not there, so $file is unsigned" >&2
+      exit 1
+    fi
+    if ! minisign -Vq -P "$key" -m "$file" -x "$file.minisig"; then
+      echo "Error: $file is not signed by the key $pins names" >&2
+      exit 1
+    fi
     rm -f "$file.minisig"
   done < "$pins"
 }
