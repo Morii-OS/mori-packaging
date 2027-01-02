@@ -68,11 +68,20 @@ sandbox to this laptop: the passphrase of the wrapped export appeared in a chat 
 wrapped blob (`mori-apt-key-backup.asc.gpg`, sha256 `3c209845…`) together with that phrase *is*
 the secret key, to anybody holding both. The response, in order: restore the key on the owner's
 host, rotate the passphrase with `apt-key.sh --set-passphrase` so the exposed phrase opens
-nothing — measured, not assumed: signing with the old phrase fails, and signing with the new one
-verifies against the keyring this repository ships — write two new custody copies under the new
+nothing — the standard that rotation has to meet is that the old phrase fails and the new one signs
+against the keyring this repository ships — write new custody copies under the new
 phrase, and shred the downloaded blob once this host has signed with the key, which is the moment
-it becomes provably redundant. Clients never have to notice any of this, because the fingerprint
-they pin did not change and no index was ever signed from a host that held the key unprotected.
+it becomes provably redundant. All four steps happened on 2027-01-02: the key signs from this host,
+`archive-key-passphrase.txt` is the phrase that unlocks it now, §4 records the three custody
+copies made under it, and `3c209845…` was shredded after the copies existed and after two signed
+publishes proved this host could do the job. One claim is deliberately *not* re-measured here: that
+the exposed phrase now fails to sign. Testing that means typing the exposed phrase into a command
+on this host again, which this section forbids in a transcript, so the evidence is indirect — the
+rotation was run, the new phrase is the only one present, and the blob the old phrase opened is
+destroyed. Clients never have to notice any of this, because the
+fingerprint they pin did not change and no index was ever signed from a host that held the key
+unprotected. What §2 does not close is custody: the copies and the passphrase share a disk with the
+key, which is §4's outstanding errand rather than this paragraph's.
 
 ## 3. Signing procedure
 
@@ -110,17 +119,30 @@ unsigned archive rather than a silently unauthenticated one.
     `CUSTODY.txt` naming them, into a directory it creates at mode 0700 with every file at 0600.
     It prints each SHA-256 for this document, refuses a destination inside the repository, and
     refuses a passphrase file anybody but the owner can read.
-  - Two copies exist as of 2027-01-02, both made with the passphrase now on this host:
+  - Three copies exist as of 2027-01-02, all made with the passphrase now on this host:
 
         /home/cosmire/Desktop/Mori OS/morios/secrets/custody/   secret blob 1895281c4561c16bda957896c4a06dc41e53079c87344a9da0f4520c16652462
         /home/cosmire/Mori-Key-Custody-20270102/                secret blob 4698f625f766efa91c0282ea5f2f326ac7e330bd488b91dbd77d5ffb5424a263
+        /home/cosmire/Desktop/Mori-Key-Custody-Copy-20270102/   secret blob 79c7410cc9da4127b24e051c5c746292b22d07664ba7fe0e0ee95db921789974
 
-    The two blobs differ byte for byte because the symmetric wrap is salted; the public and
-    revocation halves are identical in both (`939abec1…` and `2e61d662…`, matching §1). The
-    second copy was restored into a scratch `GNUPGHOME` and used to sign a probe that verified
-    against the keyring in `debian/mori-archive-keyring`, so a restore is demonstrated rather than
-    described. **What is not yet true: both of these are on the same physical disk.** Two copies
-    stored apart is the owner's errand, not something this repository can do.
+    The blobs differ byte for byte because the symmetric wrap is salted, so a restore is matched by
+    fingerprint and never by blob hash. The public and revocation halves are identical in all three
+    (`939abec1…` and `2e61d662…`, matching §1). The newest copy is the one an owner without this
+    repository's history would reach for, and it is the one that was tested twice on 2027-01-02: a
+    wrong passphrase was refused with nothing imported and no keygrip left behind, and the right one
+    restored `7B5704606FCE451848A2787197CAE3EB68F8D844` into a scratch `GNUPGHOME` and signed a probe
+    that verified against the keyring in `debian/mori-archive-keyring`. A restore is demonstrated
+    rather than described.
+    **What is still not true: all three are on the same physical disk, the passphrase file
+    (`morios/secrets/archive-key-passphrase.txt`) is on that disk with them, and the third copy sits
+    on the Desktop of the machine it is supposed to survive.** Two copies stored apart is the owner's
+    errand, not something this repository can do; until it is done, one laptop failure is one key
+    failure, and a stolen laptop is a signing key. That is what §6's revocation certificate is for.
+  - The cloud-era wrapped export (`mori-apt-key-backup.asc.gpg`, sha256 `3c209845…`) — the blob
+    §2 records as having been handed over with its passphrase in a chat message, and the only copy
+    wrapped before the rotation — was shredded on 2027-01-02 once this host had signed with the key
+    and the three copies above existed. Destroying it is what closed §2's exposure; keeping it would
+    have kept a second, older passphrase alive against a key whose current lock is different.
   - The revocation certificate is copied out of `GNUPGHOME` at generation time. It is
     not secret in the same way the key is — it lets anybody revoke, not sign — but
     losing it means a leaked key cannot be retired.
@@ -264,18 +286,22 @@ has been used for changed on 2026-12-28.
     `7B5704606FCE451848A2787197CAE3EB68F8D844`, the fingerprint every installed system pins.
     Adoption rather than rotation is what kept 1.4.1 through 1.4.3 working without re-anchoring.
     §2 records the exposure on the way over and what closed it.
-  - It is now in production use. The published suite is
-    `https://raw.githubusercontent.com/Morii-OS/mori-os/archive/debian`, `trixie-nightly`,
-    34 packages, signed by the subkey in §1; the last publish is branch commit
-    `566917ce63ce71b5c2cb100626f23862af72484a` over an `InRelease` whose SHA-256 begins
-    `b6d33d58417a10dd`. `debian/ci/key-custody-check.sh` (41 controls) runs the record in §1
+  - It is now in production use, on both suites. The published archive is
+    `https://raw.githubusercontent.com/Morii-OS/mori-os/archive/debian`: `trixie-stable` carries
+    34 packages at `Mori-Version: 1.4.4` from branch commit
+    `474dfcd8a4498c8f676043c3480591e6de5f02c1` over an `InRelease` whose SHA-256 begins
+    `30b4f7085102`, published 2027-01-02T17:22:32Z, and `trixie-nightly` was carried forward byte
+    for byte by that same push — its `InRelease` (`c1176f03b3cbc4`) and `Packages`
+    (`c9a2a878df3924`) are identical at the previous commit `cfcebb78cfcf6ab5` and at the new one.
+    `debian/ci/key-custody-check.sh` (42 controls) runs the record in §1
     against the committed keyring, the built package, the served `mori.asc` and the served
     signature, then revokes a scratch copy of that keyring and asks real `apt` and real
     `mori-update` whether they notice. So the cost of regenerating this key is no longer
     nothing: it is the §5 primary rotation, with the keyring update having to reach every
     system before the old key stops being believed.
-  - What is still outstanding, in the order that matters: move one of the two custody copies onto
-    media that is not this laptop's disk — §4 explains why two copies on one disk count as one —
+  - What is still outstanding, in the order that matters: move one of the three custody copies onto
+    media that is not this laptop's disk — §4 explains why three copies on one disk count as one, and
+    why the copy sitting on this machine's Desktop is a convenience rather than a backup —
     and repeat that whenever the passphrase rotates. The expiry is a date, not a maybe: run §5's
     subkey rotation before 2027-12-27, while there is still an archive signed by the old subkey for
     systems to update through. Access is still one person — the owner, on the host named in §2 — so
