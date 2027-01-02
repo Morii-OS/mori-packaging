@@ -31,12 +31,14 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 tree="$(cd "$here/../.." && pwd)"
 custody="$tree/docs/APT-KEY-CUSTODY.md"
 keyring_dir="$tree/debian/mori-archive-keyring/keyring"
-keyring_deb="${MORI_KEYRING_DEB:-$(ls -1v "$tree"/debian/mori-archive-keyring_*_all.deb 2>/dev/null | tail -1)}"
+# The `|| true` is load-bearing: without it a no-match `ls` fails the assignment under `set -e`
+# and the script dies at status 2, never reaching the guard that names the file it wanted.
+keyring_deb="${MORI_KEYRING_DEB:-$(ls -1v "$tree"/debian/mori-archive-keyring_*_all.deb 2>/dev/null | tail -1 || true)}"
 updater="${MORI_UPDATE_SCRIPT:-$tree/debian/mori-update/usr/sbin/mori-update}"
 : "${GNUPGHOME:?GNUPGHOME says where the archive key is kept. See docs/APT-KEY-CUSTODY.md}"
 [[ -d $GNUPGHOME ]] || { echo "GNUPGHOME=$GNUPGHOME is not a directory" >&2; exit 1; }
 [[ -f $custody ]] || { echo "no custody record at $custody" >&2; exit 1; }
-[[ -f $keyring_deb ]] || { echo "no built keyring package: $keyring_deb" >&2; exit 1; }
+[[ -f $keyring_deb ]] || { echo "no built keyring package at ${keyring_deb:-<none found>}; build mori-archive-keyring or set MORI_KEYRING_DEB" >&2; exit 1; }
 [[ -s $updater ]] || { echo "no updater to ask: $updater" >&2; exit 1; }
 
 passed=0
@@ -254,6 +256,21 @@ else
     bad "gpgv now refuses a revoked key by itself; docs/APT-KEY-CUSTODY.md section 6 says it does not and should be updated"
   fi
 
+  # The same verification read as machine output, which is the only channel on which gpgv says
+  # the key was revoked at all: its prose says "Good signature" and its exit code is 0. A claim
+  # about revocation has to be anchored here rather than in a client's rewording of it.
+  if gpgv --keyring "$scratch/revoked.gpg" --status-fd 1 "$scratch/InRelease" \
+       > "$scratch/gpgv-status.log" 2>&1; then
+    if says '\[GNUPG:\] REVKEYSIG' "$(cat "$scratch/gpgv-status.log")"; then
+      ok "gpgv's status stream carries REVKEYSIG, the line a client has to read"
+    else
+      bad "gpgv accepted the revoked key without saying so on its status fd: $(tr '\n' ' ' <"$scratch/gpgv-status.log" | head -c 220)"
+    fi
+  else
+    note "$(tail -1 "$scratch/gpgv-status.log" | tr '\n' ' ')"
+    bad "the status-fd run exited non-zero, which the exit-code check above says gpgv does not do"
+  fi
+
   aptdir="$scratch/apt"
   mkdir -p "$aptdir/etc/apt/sources.list.d" "$aptdir/var/lib/apt/lists/partial" \
            "$aptdir/var/cache/apt/archives/partial" "$aptdir/var/lib/dpkg"
@@ -274,8 +291,14 @@ else
   if apt_revoked="$(apt_run "$scratch/revoked.gpg")"; then
     bad "apt accepted an archive signed by a revoked key"
   else
-    if says 'REVKEYSIG' "$apt_revoked"; then
-      ok "real apt refuses the live archive when the key is revoked (REVKEYSIG)"
+    # Which wording to expect depends on which verifier apt 2.x/3.x chose. With gpgv the status
+    # token leaks through as REVKEYSIG; apt 3.0 on trixie calls /usr/bin/sqv instead and says
+    # "Signing key on <fp> is bad: Invalid key: \"certificate is revoked\"". Both name the
+    # revocation, and the pairing with the run below - same apt, same tree, shipped keyring,
+    # accepted - is what makes the refusal attributable to the revocation rather than to the
+    # network. Asserting one literal string would fail on a machine whose apt is merely newer.
+    if says 'REVKEYSIG|[Rr]evok' "$apt_revoked"; then
+      ok "real apt refuses the live archive when the key is revoked: $(grep -m1 -Ei 'REVKEYSIG|revok' <<<"$apt_revoked" | sed 's/^ *//' | head -c 150)"
     else
       bad "apt refused, but not for the revocation: $(tail -3 <<<"$apt_revoked" | tr '\n' ' ')"
     fi
@@ -322,8 +345,20 @@ fi
 say "-- the production key is untouched --"
 prod_state="$(gpg --batch --list-keys --with-colons 2>/dev/null \
   | awk -F: '$1 == "pub" { print substr($2, 1, 1); exit }')"
-if [[ $prod_state == u ]]; then ok "GNUPGHOME still reports the key as live (state u)"; else
-  bad "the key in GNUPGHOME reads state '${prod_state:-none}' - the revocation test above must not reach this home"; fi
+# 'u' (ultimately trusted) is what a home that *generated* the key reports. A home that
+# restored it from a custody copy reports '-': ownertrust lives in that home's trustdb, not in
+# the key file, so it does not travel with an import, and a restore has no business claiming
+# it. The state this script could cause is the interesting one, so the assertion is about not
+# being revoked - the same shape as the shipped-keyring check above, rather than two different
+# rules for one fact.
+if [[ -z $prod_state ]]; then
+  bad "GNUPGHOME lists no public key at all, so this host could not have signed anything"
+elif [[ $prod_state == r ]]; then
+  bad "the key in GNUPGHOME reads state 'r' - the revocation test above reached the production home"
+elif [[ $prod_state == [ei] ]]; then
+  bad "the key in GNUPGHOME reads state '$prod_state' (expired or disabled); no client will believe a signature from it"
+else
+  ok "GNUPGHOME still reports the key as live (state $prod_state)"; fi
 if [[ "$(sha256sum "$gpg_file" | cut -d' ' -f1)" == "$record_gpg_sha" ]]; then
   ok "the committed keyring files are unchanged by this run"
 else
