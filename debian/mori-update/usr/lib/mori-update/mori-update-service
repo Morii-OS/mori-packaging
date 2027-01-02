@@ -278,6 +278,12 @@ class Updater:
         self.last_check = str(payload.get('time', ''))
         self.archive = str(payload.get('archive', ''))
         self.suite = str(payload.get('suite', ''))
+        # How the updater knows that suite: read off the machine's apt sources, named on
+        # purpose, or the built-in default because nothing names a Mori source. A page that
+        # states a channel has to be able to say which of the three it is, because the third
+        # one is the answer that used to be wrong on a machine that had moved channel.
+        self.suite_source = str(payload.get('suite_source', '') or 'config')
+        self.configured_suites = [str(s) for s in (payload.get('configured_suites') or [])]
         # The updater knows its own channel; an updater from before it did still knows its
         # suite, and a suite is a channel. Empty only for a suite Mori publishes nothing to.
         self.channel = str(payload.get('channel', '') or channel_of_suite(self.suite))
@@ -638,7 +644,7 @@ class SoftwareUpdateInterface(InterfaceTemplate):
     def connect_signals(self):
         super().connect_signals()
         for name in ('State', 'Pending', 'Phase', 'Progress', 'CanCancel', 'Error',
-                     'LastCheck', 'Archive', 'Suite', 'Channel', 'Architecture', 'Fingerprint',
+                     'LastCheck', 'Archive', 'Suite', 'SuiteSource', 'Channel', 'Architecture', 'Fingerprint',
                      'Signer', 'KeyExpires', 'Bytes', 'Product', 'Version',
                      'UpdaterVersion', 'IndexSha256', 'RestartNeeded', 'Automatic', 'Notes',
                      'History', 'Recovery', 'Release', 'PendingDetails',
@@ -688,6 +694,18 @@ class SoftwareUpdateInterface(InterfaceTemplate):
     @property
     def Suite(self) -> Str:
         return self.implementation.suite
+
+    @property
+    def SuiteSource(self) -> Str:
+        """Where the Suite came from: 'apt', 'config' or 'default'.
+
+        'apt' means it was read off this machine's own apt sources, which is the normal
+        answer and the only one that can be true of a machine someone moved between
+        channels. 'default' means nothing on the machine names a Mori archive, so the suite
+        is the one this program was built with - a page should say so rather than present
+        it as the machine's choice.
+        """
+        return self.implementation.suite_source
 
     @property
     def Channel(self) -> Str:

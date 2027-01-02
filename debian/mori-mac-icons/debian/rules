@@ -1,0 +1,11 @@
+#!/usr/bin/make -f
+# Everything in icons/ is pre-rendered by tools/build-theme.py, so the build
+# only assembles and checks the tree.
+
+%:
+	dh $@
+
+# Fails loudly if a size directory ever holds a file of another pixel size,
+# which is the defect this theme exists to avoid.
+execute_after_dh_installdirs:
+	python3 -I tools/verify-theme.py $(CURDIR)/icons/Mori-Mac | sed -n '1,4p'

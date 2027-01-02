@@ -4,6 +4,12 @@ cutefish-toolkit 1.0
 cutefish-framework 1.0
 qt-plugins 1.1
 icons 1.1
+# The project is named after its repository, mori-mac-icons, while the source package it builds is
+# mori-mac-icon-theme - the same split the line above has, where the project "icons" builds
+# cutefish-icon-theme. debian/project-source.sh resolves this name to the repository of the same
+# name, so it needs no project-map line, and debian/mori-mac-icons/debian/changelog carries the
+# version below.
+mori-mac-icons 1.0
 wallpapers 1.1
 plymouth-theme 1.0
 cutefish-core 1.0
@@ -31,7 +37,14 @@ cutefish-webkit 2.54.6
 # installed system, and the version in debian/release-info, which is what the signed index says
 # is available. A pre-release writes Debian's ~ marker here as well - 1.4.0~rc1 - because the
 # tilde is what sorts a candidate *below* the release that supersedes it. 1.4.1 carries no
-# marker: it is that release, and dpkg already puts it above the candidate it follows.
-cutefish-desktop 1.4.1
+# marker: it is that release, and dpkg already puts it above the candidate it follows. 1.4.2 is
+# the second release on the stable channel, and it follows 1.4.1 the same ordinary way: no
+# marker, no pin, and no machine needing a downgrade to receive it. 1.4.3 follows 1.4.2 the
+# same ordinary way: it is the release that fixes how a login becomes a desktop, and it is
+# offered to every 1.4.2 machine as an update rather than as something to reinstall. 1.4.4
+# follows 1.4.3 the same way again, and spends itself on the dock's own geometry: the three
+# numbers on the Dock page are the pixels they name, and an icon theme can brand the launcher
+# button by shipping an icon instead of overwriting a file the compositor owns.
+cutefish-desktop 1.4.4
 mori-archive-keyring 1
 mori-update 8

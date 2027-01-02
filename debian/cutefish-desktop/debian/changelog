@@ -1,3 +1,207 @@
+cutefish-desktop (1.4.4) UNRELEASED; urgency=medium
+
+  [ Mori OS ]
+  * Mori OS 1.4.4, the fourth stable release of the 1.4 desktop, and the one that makes the dock
+    do what its own controls say. It carries 1.4.3 forward unchanged - the login that reaches its
+    session, the Control Center's connected body, the semibold default, the glyphs gathered into
+    one set - and spends itself on the three numbers a person moves on the Dock page, on the one icon
+    no icon theme could reach, and on the glyphs the rest of the desktop draws. The version carries
+    no Debian ~ marker because it is not a
+    pre-release: dpkg already puts it above 1.4.3, so a machine on 1.4.3 is offered it as an
+    ordinary update, with nothing removed from the archive, no pin and no downgrade.
+  * The placement control is the gap it names. The container was held by a middle taken from the
+    container the base icons once drew, so a thinner glass floated away from the edge instead of
+    closing on it: at the sizes this machine keeps - icons of 47 in a container of 59 - the glass
+    stood 17 px above the bottom of the screen with the slider at its minimum, counted off a
+    picture of the 1.4.3 desktop it shipped on, and a container thicker than that baseline was
+    pulled onto the edge and lost the gap it had been set to keep.
+    The container's screen-side edge now lies on the number a person sets, at every thickness, and
+    the smallest number puts the glass on the edge of the screen. The work area follows the glass
+    rather than the number, so a floating dock reserves the ground in front of it and nothing else.
+  * The icons stay in the middle of their glass. Below the container the icons draw for themselves
+    the thinning came off one side, so the row slid inside its own glass as the number moved: 5 px
+    from one edge and 7 from the other at the proportions this machine keeps, 8 and 16 at icons of
+    54 in a container of 78. The ground is shared in equal halves now, with the running dot's room
+    kept under the row and the dot's gap giving way before the glass does, so a dock closed down
+    onto its icons pulls its dot up to them rather than pushing the row off the edge. The container
+    the icons draw for themselves keeps the insets it has always had, and a sweep of icon sizes
+    8 through 220 at their own container shows that no pixel moved - which is what an upgrade of a
+    dock nobody resized depends on.
+  * An icon theme can brand the dock's launcher button. The button was the one icon on the dock
+    read by path rather than by name: /usr/share/cutefish-compositor/shell/launchpad.svg, a file
+    the compositor owns. A theme with its own Launchpad art could therefore reach it only by
+    overwriting that file, which the compositor's next upgrade puts back, so the branding was worth
+    exactly one release. The button looks the name launchpad up in the icon theme now and falls
+    back to the shipped drawing when the theme has nothing to say, so a theme brands it by shipping
+    an icon, and a machine that never heard of that theme shows exactly what it showed before. The
+    uneven distance at the two ends of the row that started this work was measured and is not the
+    geometry: a glyph with padding built into its own canvas reads as more ground than the dock
+    actually keeps, and the row the shell lays out is now asserted equal at both ends.
+  * The desktop installs on the Mori-Mac icon theme. The theme is fixed-size in the way the dock
+    needs: its ten directories declare contiguous bands - 1-19, 20-23, 24-25, 26-44, 45-56, 57-72,
+    73-110, 111-192, 193-384, 385-512 - and every size a directory declares holds a file of exactly
+    that pixel size, so an icon of 47 gets a 48 px bitmap rather than a smaller one stretched by the
+    loader and the magnified hover gets 64. tools/verify-theme.py fails the build if a size
+    directory ever holds a file of another size, which is the defect this theme exists to prevent.
+    postinst selects it for accounts that never chose a theme and for accounts still on the stock
+    one the first time the package lands, remembering that in /var/lib/mori-mac-icon-theme/
+    seen-accounts so a theme picked in Settings is never overwritten, and postrm clears the
+    selection rather than leaving accounts pointed at a directory that has gone. The launcher button
+    comes with it: the theme ships launchpad at all ten sizes and the button now asks the theme for
+    that name. Folder, trash, trash-full and the Qoder tile are original MIT artwork drawn for this
+    theme; the remaining ~113 icons are resampled copies of Apple's macOS 27 artwork from a dump that
+    grants no redistribution rights, which debian/copyright states file by file rather than implying
+    a licence it cannot give.
+  * What is claimed here and what is not. The geometry rules are asserted by the shell's own
+    suites: the edge rule across the whole placement range, the row's centring over the whole icon
+    by background grid, the strut that follows the glass, and the launcher's choice against two
+    temporary icon themes. The theme's size claim is enforced where it is built: its rules run
+    tools/verify-theme.py, which fails the package if a declared size directory holds a file of
+    another pixel size. The before numbers are pixels counted off a picture of the developer's own
+    laptop, which is the machine both bugs were reported from: the glass 17 px above the bottom of
+    the screen at the minimum placement, the row 5 px from one side of its glass and 7 px from the
+    other. No 1.4.4 desktop has been booted, so nothing here claims one - and no picture of a fixed
+    dock or of the themed desktop is offered either, because a compositor run without a display
+    exports no capture service and cannot be photographed. What an install sees after its own update
+    is that install's report.
+
+ -- Mori OS <devel@morii-os.invalid>  Sat, 02 Jan 2027 12:00:00 +0000
+
+cutefish-desktop (1.4.3) UNRELEASED; urgency=medium
+
+  [ Mori OS ]
+  * Mori OS 1.4.3, the third stable release of the 1.4 desktop, and the one that fixes how a
+    login becomes a desktop. It carries 1.4.2 forward unchanged - the Control Center's body, the
+    application tiles, the font order, what Software Update says about the machine it runs on -
+    and spends itself on the session that has to work before any of that is visible. The version
+    carries no Debian ~ marker because it is not a pre-release: dpkg already puts it above 1.4.2,
+    so a machine on 1.4.2 is offered it as an ordinary update, with nothing removed from the
+    archive, no pin and no downgrade. Every line below has a test, a measurement or a run behind
+    it, and the run is a disposable Debian 13 guest built from these packages rather than a
+    person's own laptop: suspend and resume, a fingerprint reader and a second GPU stay that
+    machine's own report, and no line here speaks for them.
+  * A login that reaches the desktop it was asked for. Through 1.4.2 a machine could sit on a
+    text console after its password was accepted, and a machine that did get a desktop got one
+    whose top bar answered nothing, whose Control Center never appeared and whose Settings would
+    not open. The core dump says why: the session compositor aborted inside sd-bus with
+    "Assertion 'bus->rbuffer_size >= size' failed at src/libsystemd/sd-bus/bus-socket.c:1335",
+    and the frames under it were the toolkit's thread pool running a blocking D-Bus call - the
+    Control Center's probe for org.freedesktop.ScreenSaver - on a worker thread, inside a
+    connection the event loop owns. Two threads read and wrote one socket, a reply's length
+    outran the buffer, and sd-bus took the process down with it; everything after that - the
+    services name nobody owned, the file manager exiting 15, the greeter's compositor left as
+    the only one - was that abort seen from further away. It is fixed at both ends: the toolkit
+    now keeps one connection per loop and refuses a blocking call made off that loop, answering
+    it with org.freedesktop.DBus.Error.Disconnected and a warning that names the call, and the
+    compositor's probes for the screen saver and night light ask asynchronously, as the rest of
+    the shell already did. A session that starts is therefore a session whose shell components
+    each got the globals they need, and a bus that dies is replaced rather than argued with.
+  * The session is asked for the way a session actually appears. The shell's bus names are asked
+    for until the bus grants them instead of once, at a moment when it may not yet be ready; a
+    compositor that has stopped displaying gives up the DRM master, so the next one can take the
+    screen; and the display manager waits for a session that has become controllable rather than
+    for a fixed number of milliseconds, reads the graphics mode back after setting it, and
+    re-asserts it after the splash and the greeter have had their turn. A login that was lost to
+    a race is now a login that waits for the race.
+  * The Control Center a machine gets without asking for anything is the connected body of the
+    reference sheet. The body was already there - groups, pills, the necks that join them, glass
+    cut to the union rather than to a rectangle - but only a look file could ask for it, and no
+    Mori repository ships a look file, so every machine was drawing a tray of loose modules
+    instead. The default is now the body, and a look that wants the tray says "separate". Its
+    proportions come off the sheet rather than out of an opinion: the body's groups, its two
+    gaps and the room above the power row are asserted as ratios of the measured reference width
+    in controlcenter_groups_test.cpp, the power row is the slimmest thing in the body because
+    that is what was asked for, and the rim along the body's outline is two pixels wide and some
+    28 levels brighter than the fill beside it, which is what measuring the sheet's edge gave.
+    The power row's hover is a lens - a circle wider than its glyph that grows into place - where
+    it was a plate behind the glyph.
+  * The shell's marks are one set of glyphs. The menu bar's indicators, the Control Center's
+    tiles and the Settings sidebar's icons are checked by scripts that run as tests: one canvas,
+    one stroke weight, one ink, two matching tones, no editor leftovers. They arrived from
+    several icon sets with five canvases and four weights, which is the kind of thing a desktop
+    accumulates and nobody notices, so the rule is a script rather than a review.
+  * A session starts its text at Semibold, which is the weight the interface is drawn at, and
+    the Fonts page decides: Regular, Semibold or Bold, remembered with the rest of the
+    appearance so the type a person set is the type they wake up to. SF Pro is still only asked
+    for - named ahead of the faces that used to be reached for, never copied, fetched or
+    redistributed, because the Apple Font License forbids it, and an absent face falls back
+    exactly as it did.
+  * Settings has a Control Center page, and it is the panel's rather than a list invented for
+    the page. One row per card the panel can hold, in the panel's order, showing what shell.conf
+    says about it, greyed where the machine has nothing for it - no backlight, no adapter, no
+    privacy service - and a click on a row or on its switch is exactly one setCardShown for that
+    card and that state. The page leaves shell.conf to the panel, so the desktop on the screen
+    and the page describing it cannot end up disagreeing.
+
+ -- Mori OS <devel@morii-os.invalid>  Fri, 01 Jan 2027 09:00:00 +0000
+
+cutefish-desktop (1.4.2) UNRELEASED; urgency=medium
+
+  [ Mori OS ]
+  * Mori OS 1.4.2, the second stable release of the 1.4 desktop. It carries every 1.4.1
+    change forward - a login that keeps the credential it was asked to remember, a boot
+    splash that is asked with a deadline rather than for as long as it likes, a publisher
+    that leaves the other suites alone - and spends itself on the parts of the desktop a
+    person looks at most: the Control Center, the application tiles, the system font, and
+    what Software Update says about the machine it is running on. The version carries no
+    Debian ~ marker because it is not a pre-release, and dpkg already puts it above 1.4.1,
+    so a machine on 1.4.1 is offered it as an ordinary update with nothing removed from the
+    archive, no pin and no downgrade. Every line below has a test, a measurement or a run
+    behind it, and the run is a disposable Debian 13 guest built from these packages rather
+    than a person's own laptop: suspend and resume, a fingerprint reader and a second GPU
+    stay that machine's own report, and no line here speaks for them.
+  * The Control Center is one body of glass rather than a tray of cards. Its groups - the
+    connections, what is playing, the two look switches, the privacy switches beside the
+    charge, the two sliders, the eight circular controls, the power row held apart at the
+    bottom - are rounded pieces of one surface joined by necks. The body is worked out
+    before anything is drawn: control_center_groups.h turns what the machine can answer for
+    into groups, cells and pieces with no window and no paint, so a height, a gap or a
+    corner is a number a test can assert rather than one a screenshot argues about. The
+    window's glass is cut to the union of those pieces instead of to a rectangle; the
+    hairline the shader cannot follow is drawn along the shape that really is the panel's
+    edge; a control the system cannot answer for is left out rather than drawn dead; and a
+    body given less room than it wants closes its own gaps before it shrinks any group
+    towards its own floor, so a short screen loses air rather than controls. It arrives
+    from the top down on the glass's own clock, each group a little after the one above it,
+    and whoever asked for less motion is shown the panel where it belongs. The dock's
+    background belongs to the same rule: it is held by the middle of the dock the base
+    icons draw, so it grows out of the icons equally on both sides instead of past them on
+    one, and it cannot be made thinner than the row it holds - which is why the thickness
+    control in Settings stops at 32 rather than letting the icons hang over their own glass.
+  * One scale decides the corners. A shell component that writes a radius as a number it
+    owns fails the build. There is one exception, written down where it lives with the
+    reason beside it: the joined body's pill corner follows from how tall its tallest group
+    is rather than from the scale, and a value that stops being that is a mistake rather
+    than a decision.
+  * The application tiles became the objects the reference sheet shows them as. Files is a
+    folder with cards in it rather than a folder on its own; the calculator's keypad has the
+    one key that finishes a sum; the calendar kept its band and says today with a filled
+    square instead of a number that is mush at 22 px and wrong at every other size; the
+    clock has the four marks that read as a dial at bar size, where twelve would be a
+    texture; and Settings stopped appearing twice as two applications - preferences-system
+    drew three sliders while applications-system, the freedesktop name for the same program,
+    drew a cog, and one glyph answers both names now. The tiles are generated from geometry
+    rather than traced over anybody's artwork, which is what lets them be re-coloured,
+    re-scaled and licensed at all, and the subjects the sheet has for applications Mori does
+    not ship are left alone: an icon for an application nobody has written is a picture
+    nobody opens. The theme's own checker reports 89 icons checked, 0 problems.
+  * The system font asks for SF Pro first. The configuration written for fontconfig names
+    that family ahead of the faces that used to be reached for, and nothing is copied,
+    fetched or redistributed to make it so: where the face is not installed fontconfig moves
+    down the list exactly as it did before, and a system that already chose a font keeps the
+    choice it made. The weight picked on the Fonts page is stored with the rest of the
+    appearance - Appearance/FontWeight - rather than being remembered for one session, so
+    the type a person set is the type they wake up to.
+  * Software Update names the archive this machine is actually reading. The suite used to be
+    printed from what the release file said rather than from the machine's own sources, so an
+    installation following nightly could be told it was on stable. The page now reads the
+    suite out of the sources the machine has, says which release that suite corresponds to,
+    and says when that source last changed; what the signed index claims and what the machine
+    is configured to read are two different questions, and the page answers both instead of
+    answering one and implying the other.
+
+ -- Mori OS <devel@morii-os.invalid>  Thu, 31 Dec 2026 21:30:00 +0000
+
 cutefish-desktop (1.4.1) UNRELEASED; urgency=medium
 
   [ Mori OS ]
