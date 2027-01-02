@@ -4,8 +4,9 @@ cutefish-desktop (1.4.4) UNRELEASED; urgency=medium
   * Mori OS 1.4.4, the fourth stable release of the 1.4 desktop, and the one that makes the dock
     do what its own controls say. It carries 1.4.3 forward unchanged - the login that reaches its
     session, the Control Center's connected body, the semibold default, the glyphs gathered into
-    one set - and spends itself on the three numbers a person moves on the Dock page and on the
-    one icon no icon theme could reach. The version carries no Debian ~ marker because it is not a
+    one set - and spends itself on the three numbers a person moves on the Dock page, on the one icon
+    no icon theme could reach, and on the glyphs the rest of the desktop draws. The version carries
+    no Debian ~ marker because it is not a
     pre-release: dpkg already puts it above 1.4.3, so a machine on 1.4.3 is offered it as an
     ordinary update, with nothing removed from the archive, no pin and no downgrade.
   * The placement control is the gap it names. The container was held by a middle taken from the
@@ -36,16 +37,33 @@ cutefish-desktop (1.4.4) UNRELEASED; urgency=medium
     uneven distance at the two ends of the row that started this work was measured and is not the
     geometry: a glyph with padding built into its own canvas reads as more ground than the dock
     actually keeps, and the row the shell lays out is now asserted equal at both ends.
+  * The desktop installs on the Mori-Mac icon theme. The theme is fixed-size in the way the dock
+    needs: its ten directories declare contiguous bands - 1-19, 20-23, 24-25, 26-44, 45-56, 57-72,
+    73-110, 111-192, 193-384, 385-512 - and every size a directory declares holds a file of exactly
+    that pixel size, so an icon of 47 gets a 48 px bitmap rather than a smaller one stretched by the
+    loader and the magnified hover gets 64. tools/verify-theme.py fails the build if a size
+    directory ever holds a file of another size, which is the defect this theme exists to prevent.
+    postinst selects it for accounts that never chose a theme and for accounts still on the stock
+    one the first time the package lands, remembering that in /var/lib/mori-mac-icon-theme/
+    seen-accounts so a theme picked in Settings is never overwritten, and postrm clears the
+    selection rather than leaving accounts pointed at a directory that has gone. The launcher button
+    comes with it: the theme ships launchpad at all ten sizes and the button now asks the theme for
+    that name. Folder, trash, trash-full and the Qoder tile are original MIT artwork drawn for this
+    theme; the remaining ~113 icons are resampled copies of Apple's macOS 27 artwork from a dump that
+    grants no redistribution rights, which debian/copyright states file by file rather than implying
+    a licence it cannot give.
   * What is claimed here and what is not. The geometry rules are asserted by the shell's own
     suites: the edge rule across the whole placement range, the row's centring over the whole icon
     by background grid, the strut that follows the glass, and the launcher's choice against two
-    temporary icon themes. The before numbers are pixels counted off a picture of the developer's
-    own laptop, which is the machine both bugs were reported from: the glass 17 px above the bottom
-    of the screen at the minimum placement, the row 5 px from one side of its glass and 7 px from
-    the other. No 1.4.4 desktop has been booted, so nothing here claims one - and no picture of a
-    fixed dock is offered either, because a compositor run without a display exports no capture
-    service and cannot be photographed. What an install sees after its own update is that install's
-    report.
+    temporary icon themes. The theme's size claim is enforced where it is built: its rules run
+    tools/verify-theme.py, which fails the package if a declared size directory holds a file of
+    another pixel size. The before numbers are pixels counted off a picture of the developer's own
+    laptop, which is the machine both bugs were reported from: the glass 17 px above the bottom of
+    the screen at the minimum placement, the row 5 px from one side of its glass and 7 px from the
+    other. No 1.4.4 desktop has been booted, so nothing here claims one - and no picture of a fixed
+    dock or of the themed desktop is offered either, because a compositor run without a display
+    exports no capture service and cannot be photographed. What an install sees after its own update
+    is that install's report.
 
  -- Mori OS <devel@morii-os.invalid>  Sat, 02 Jan 2027 12:00:00 +0000
 

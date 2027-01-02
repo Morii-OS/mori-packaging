@@ -1,0 +1,29 @@
+mori-mac-icon-theme (1.0-1) UNRELEASED; urgency=medium
+
+  [ Cosmire ]
+  * First packaged release of the Mori-Mac theme: a fixed-size freedesktop.org icon theme with a
+    real bitmap at every size it declares. index.theme gives each of its ten directories a
+    contiguous MinSize..MaxSize band (1-19, 20-23, 24-25, 26-44, 45-56, 57-72, 73-110, 111-192,
+    193-384, 385-512) and every declared size holds a file of exactly that pixel size, so the
+    dock's 47 px request lands on a 48 px bitmap and the magnified hover on a 64 px one instead of
+    being shrunk by the loader. tools/verify-theme.py fails the build if a size directory ever
+    holds a file of another size.
+  * Original artwork drawn for this theme at the same canvas geometry: folder, trash, trash-full
+    and the Qoder tile, MIT-licensed. The remaining ~113 icons are resampled copies of Apple's
+    macOS 27 artwork from a dump that publishes no licence, so no licence is granted for them;
+    debian/copyright records that file by file, and anyone re-publishing this package or shipping
+    it in an image distributed to others has to clear that set or drop icons/Mori-Mac and rebuild
+    from the originals.
+  * postinst selects Mori-Mac for accounts that have never chosen an icon theme, and for accounts
+    still on the stock theme the first time this package is installed, dropping root privileges per
+    account so the config file keeps its owner. Anyone who picks a theme in Settings afterwards
+    keeps it: the decision is remembered in /var/lib/mori-mac-icon-theme/seen-accounts.
+    /etc/xdg/autostart covers accounts that log in for the first time later, and postrm resets
+    accounts rather than leaving them pointed at a theme directory that has vanished.
+  * The dock's launcher button is reached through the icon theme, not by overwriting a file the
+    compositor owns: cutefish-compositor 1.4.4 looks the name launchpad up in the current theme and
+    falls back to its own drawing when the theme has nothing to say, so the apps/*/launchpad.png
+    shipped here is enough on its own. LAUNCHPAD_OVERRIDE remains in /etc/default as an opt-in for
+    a machine running an older compositor, off by default.
+
+ -- Mori OS <devel@morii-os.invalid>  Sat, 02 Jan 2027 17:20:00 +0530

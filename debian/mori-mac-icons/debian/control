@@ -1,0 +1,23 @@
+Source: mori-mac-icon-theme
+Section: themes
+Priority: optional
+Maintainer: Mori OS <devel@morii-os.invalid>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+Homepage: https://github.com/Morii-OS/mori-mac-icons
+
+Package: mori-mac-icon-theme
+Architecture: all
+Depends: python3, ${misc:Depends}
+Recommends: mori-icon-theme
+Description: macOS 27 style icon theme for the Mori desktop
+ A fixed-size freedesktop.org icon theme that puts macOS 27 "Golden Gate"
+ artwork on the Cutefish desktop. Every declared size is a real bitmap
+ rendered from a 1024px master with an alpha-weighted box chain, so panel
+ icons, the dock at 47px and the magnified hover at 64px stay crisp instead
+ of being shrunk by the loader.
+ .
+ Folder, trash and the Qoder tile are original artwork drawn to the same
+ canvas geometry; everything else is resampled Apple artwork, see
+ /usr/share/doc/mori-mac-icon-theme/copyright before redistributing.

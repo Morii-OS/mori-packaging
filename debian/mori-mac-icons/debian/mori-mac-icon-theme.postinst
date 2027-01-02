@@ -1,0 +1,39 @@
+#!/bin/sh
+set -e
+
+THEME=Mori-Mac
+SHARE=/usr/share/mori-mac-icon-theme
+DEFAULTS=/etc/default/mori-mac-icon-theme
+# [default] is a shell fragment owned by the admin, not by this package's logic.
+if [ -r "$DEFAULTS" ]; then
+	. "$DEFAULTS"
+fi
+
+# Automatically added by dh_icons/13
+if [ "$1" = "configure" ] || [ "$1" = "abort-upgrade" ] || [ "$1" = "abort-deconfigure" ] || [ "$1" = "abort-remove" ] ; then
+	if command -v update-icon-caches >/dev/null; then
+		if [ -d /usr/share/icons/$THEME ]; then
+			update-icon-caches /usr/share/icons/$THEME
+		fi
+	fi
+fi
+# End automatically added section
+
+# The dock's launcher button is a hardcoded asset inside cutefish-compositor, so
+# this package does not overwrite it unless the admin opts in. See
+# /etc/default/mori-mac-icon-theme.
+if [ "$1" = "configure" ] && [ "${LAUNCHPAD_OVERRIDE:-0}" = 1 ]; then
+	target=/usr/share/cutefish-compositor/shell/launchpad.svg
+	if [ -f "$target" ] && [ -f "$SHARE/launchpad.svg" ]; then
+		[ -f "$target.mori-backup" ] || cp -a "$target" "$target.mori-backup"
+		cp "$SHARE/launchpad.svg" "$target"
+	fi
+fi
+
+# Pick the theme for accounts that never chose one. The script drops root
+# privileges per account so the config file keeps its owner.
+if [ "$1" = "configure" ] && [ "${APPLY_FOR_USERS:-1}" = 1 ]; then
+	python3 -I "$SHARE/apply-user-theme.py" --all --theme "$THEME" || true
+fi
+
+exit 0

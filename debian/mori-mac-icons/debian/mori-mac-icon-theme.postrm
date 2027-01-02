@@ -1,0 +1,24 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "remove" ]; then
+	# Do not leave accounts pointing at a theme directory that is about to vanish.
+	if [ -f /usr/share/mori-mac-icon-theme/apply-user-theme.py ]; then
+		python3 -I /usr/share/mori-mac-icon-theme/apply-user-theme.py --all --reset || true
+	fi
+	# Give cutefish-compositor its own launcher artwork back if we replaced it.
+	target=/usr/share/cutefish-compositor/shell/launchpad.svg
+	if [ -f "$target.mori-backup" ]; then
+		mv "$target.mori-backup" "$target"
+	fi
+fi
+
+# Automatically added by dh_icons/13
+if [ "$1" = "remove" ] || [ "$1" = "purge" ] ; then
+	if command -v update-icon-caches >/dev/null; then
+		update-icon-caches /usr/share/icons/*
+	fi
+fi
+# End automatically added section
+
+exit 0

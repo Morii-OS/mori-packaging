@@ -1,0 +1,5 @@
+icons/Mori-Mac          usr/share/icons/
+shell/launchpad.svg     usr/share/mori-mac-icon-theme/
+tools/set-theme.py      usr/share/mori-mac-icon-theme/
+packaging/apply-user-theme.py       usr/share/mori-mac-icon-theme/
+packaging/etc /

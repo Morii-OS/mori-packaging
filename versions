@@ -4,6 +4,12 @@ cutefish-toolkit 1.0
 cutefish-framework 1.0
 qt-plugins 1.1
 icons 1.1
+# The project is named after its repository, mori-mac-icons, while the source package it builds is
+# mori-mac-icon-theme - the same split the line above has, where the project "icons" builds
+# cutefish-icon-theme. debian/project-source.sh resolves this name to the repository of the same
+# name, so it needs no project-map line, and debian/mori-mac-icons/debian/changelog carries the
+# version below.
+mori-mac-icons 1.0
 wallpapers 1.1
 plymouth-theme 1.0
 cutefish-core 1.0
