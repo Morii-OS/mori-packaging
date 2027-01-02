@@ -22,8 +22,14 @@ to run with `GNUPGHOME` inside the repository. Anything not expressible as a com
     expires    1829908800 = 2027-12-27T12:00:00Z
     keyring    mori-os-archive-keyring.asc  sha256 939abec1ffd1679e064abc9f2275c74b160aa8ffe8a736355aa1016e0d5436e4
                mori-os-archive-keyring.gpg  sha256 0b32c6f6e8fa3d9cab6df3d3e28c1baf2b680456eda39956e770388d336d51ef
-    revoked by /root/.mori-keys/gnupg/openpgp-revocs.d/7B5704606FCE451848A2787197CAE3EB68F8D844.rev
-               sha256 d752ad25c66073b9e490ad5c42f855f0ae2bb77260c20a18d54976c0fd5508dd
+    revoked by /home/cosmire/.mori-keys/gnupg/openpgp-revocs.d/7B5704606FCE451848A2787197CAE3EB68F8D844.rev
+               sha256 2e61d662f6a7d8eb61283ea253c754821a4dd3da0ab0f6340ba2e3fed39f57c6
+
+The fingerprint above is unchanged since 2026-12-27: this key was **adopted**, not replaced.
+Rotating it would have meant §5's primary rotation and a new trust anchor on every machine that
+already updates, so the recovery in §7 moved the same secret half rather than making a new one.
+The revocation certificate's path and hash did change, because the certificate lives in the
+`GNUPGHOME` that made it; a fresh one was issued on the host that holds the key now.
 
 The primary key only certifies; it is not what signs an index. `debian/publish.sh
 --sign` signs with the subkey, so the secret that has to be reachable from a publish
@@ -35,8 +41,10 @@ signed by an expired key and says so, rather than reporting "no updates".
 
 ## 2. Where the secret is, and where it must never be
 
-Held in `GNUPGHOME=/root/.mori-keys/gnupg`, mode 0700, on the build host, by the
-project owner. Nothing else.
+Held in `GNUPGHOME=/home/cosmire/.mori-keys/gnupg`, mode 0700, on the owner's own laptop, by the
+project owner. The secret subkey there is protected by a passphrase whose only copy is
+`morios/secrets/archive-key-passphrase.txt`, mode 0600, outside every repository. Besides the
+live home, the same key exists as the two wrapped custody copies in §4. Nothing else.
 
 Never any of the following, in any combination:
 
@@ -55,6 +63,17 @@ secret key packet, so the public keyring this repository ships is *proven* publi
 every push. `debian/publish.sh` exports only the public half (`mori.asc`) next to the
 archive.
 
+That last bullet was broken on 2027-01-02, while the key was being handed from the retired cloud
+sandbox to this laptop: the passphrase of the wrapped export appeared in a chat message. The
+wrapped blob (`mori-apt-key-backup.asc.gpg`, sha256 `3c209845…`) together with that phrase *is*
+the secret key, to anybody holding both. The response, in order: restore the key on the owner's
+host, rotate the passphrase with `apt-key.sh --set-passphrase` so the exposed phrase opens
+nothing — measured, not assumed: signing with the old phrase fails, and signing with the new one
+verifies against the keyring this repository ships — write two new custody copies under the new
+phrase, and shred the downloaded blob once this host has signed with the key, which is the moment
+it becomes provably redundant. Clients never have to notice any of this, because the fingerprint
+they pin did not change and no index was ever signed from a host that held the key unprotected.
+
 ## 3. Signing procedure
 
 Daily signing is deliberately boring and needs no human:
@@ -70,8 +89,9 @@ Daily signing is deliberately boring and needs no human:
      told about the key out of band.
 
 In CI the secret half arrives as the `APT_SIGNING_KEY` repository secret, which is
-imported into a throwaway `GNUPGHOME` inside the runner and disappears with it. A
-runner is somebody else's machine, so this is only acceptable while the key is
+imported into a throwaway `GNUPGHOME` inside the runner and disappears with it. That path exists as
+a script and is not wired to a trigger; §7 records which one that is. A runner is somebody else's
+machine, so this is only acceptable while the key is
 short-lived, single-purpose, and reproducible from the custody copy. Where the archive
 is published from a host Mori controls, sign there instead and keep the secret out of
 any third-party runner — that is the intended steady state, and §7 records what is
@@ -83,9 +103,24 @@ unsigned archive rather than a silently unauthenticated one.
 
 ## 4. Custody, backup and access
 
-  - The key exists on one host and on backup media held by the project owner.
-  - The backup is the exported secret key (`gpg --export-secret-keys`, symmetrically
-    encrypted) plus the revocation certificate, on two physical copies, stored apart.
+  - The key exists on one host — the owner's laptop, §2 — and on the backup media below.
+  - The backup is what `debian/ci/apt-key.sh --backup DEST` writes: the exported secret key
+    (`gpg --export-secret-keys`, symmetrically encrypted with the passphrase file), the armored
+    public half, the revocation certificate with GnuPG's leading colon stripped, and a
+    `CUSTODY.txt` naming them, into a directory it creates at mode 0700 with every file at 0600.
+    It prints each SHA-256 for this document, refuses a destination inside the repository, and
+    refuses a passphrase file anybody but the owner can read.
+  - Two copies exist as of 2027-01-02, both made with the passphrase now on this host:
+
+        /home/cosmire/Desktop/Mori OS/morios/secrets/custody/   secret blob 1895281c4561c16bda957896c4a06dc41e53079c87344a9da0f4520c16652462
+        /home/cosmire/Mori-Key-Custody-20270102/                secret blob 4698f625f766efa91c0282ea5f2f326ac7e330bd488b91dbd77d5ffb5424a263
+
+    The two blobs differ byte for byte because the symmetric wrap is salted; the public and
+    revocation halves are identical in both (`939abec1…` and `2e61d662…`, matching §1). The
+    second copy was restored into a scratch `GNUPGHOME` and used to sign a probe that verified
+    against the keyring in `debian/mori-archive-keyring`, so a restore is demonstrated rather than
+    described. **What is not yet true: both of these are on the same physical disk.** Two copies
+    stored apart is the owner's errand, not something this repository can do.
   - The revocation certificate is copied out of `GNUPGHOME` at generation time. It is
     not secret in the same way the key is — it lets anybody revoke, not sign — but
     losing it means a leaked key cannot be retired.
@@ -94,6 +129,39 @@ unsigned archive rather than a silently unauthenticated one.
     same fingerprint is what makes a replaced keyring detectable.
   - Access is one person. Adding a second custodian means a signed note naming both,
     and the ceremony in §5 if either leaves.
+
+Moving the key to a new machine — a reinstalled laptop, a different host, a lost disk — is one
+command, and it is the reason the key does not have to be regenerated every time the hardware
+changes:
+
+```shell
+mkdir -m 700 -p /home/cosmire/.mori-keys/gnupg
+GNUPGHOME=/home/cosmire/.mori-keys/gnupg \
+  APT_KEY_PASSPHRASE_FILE=/path/to/archive-key-passphrase.txt \
+  ./debian/ci/apt-key.sh --restore /path/to/mori-archive-keyring-secret-97CAE3EB68F8D844.gpg
+```
+
+`--restore` opens the wrapper in a scratch file, reads the primary fingerprint, and compares it
+against the keyring committed in `debian/mori-archive-keyring` *before* importing anything, so a
+custody copy of some other key is refused while the scratch directory is still the only place it
+was ever plain. Then it imports and signs a probe with the subkey, which is the only test that
+distinguishes a usable key from one that imports and will not unlock. It refuses a home that
+already holds a key, so a restore is never two archive keys in one ring.
+
+An installed Mori OS needs none of this. `mori-update` depends on `mori-archive-keyring`, which
+puts the public half at `/usr/share/keyrings/mori-os-archive-keyring.gpg` and the deb822 source at
+`/etc/apt/sources.list.d/mori-os.sources` with `Signed-By:` and no `trusted=yes`, so a fresh
+install — this laptop or another — verifies the archive from the day it boots and asks for no
+secret. The secret half is a publisher's problem, and it is deliberately the only thing that does
+not travel with an image.
+
+None of the above is a code review. `debian/ci/test-apt-key.sh` runs on every push, in the clone
+tier, and it makes a throwaway ed25519 key for real: wraps it, opens it again, refuses a copy whose
+primary does not match the keyring in the tree (checking first that nothing was imported), restores
+onto a clean home and signs with it, rotates a leaked passphrase and proves the old one is dead,
+tries an empty passphrase and an export of the secret half, and finishes by scanning the tree for a
+secret key packet. A branch in that script that reads correctly and fails quietly is how a release
+ends up with an archive no client accepts, so it is measured instead.
 
 ## 5. Rotation
 
@@ -143,7 +211,7 @@ procedure:
 
 ```shell
 sed -n '/-----BEGIN PGP PUBLIC KEY BLOCK-----/,/-----END PGP PUBLIC KEY BLOCK-----/p' \
-  /root/.mori-keys/gnupg/openpgp-revocs.d/7B5704606FCE451848A2787197CAE3EB68F8D844.rev \
+  /home/cosmire/.mori-keys/gnupg/openpgp-revocs.d/7B5704606FCE451848A2787197CAE3EB68F8D844.rev \
   | sed '1s/^://' > /tmp/mori-revoke.asc
 gpg --homedir /tmp/scratch-home --import /tmp/mori-revoke.asc   # never into the signing home
 ```
@@ -178,9 +246,14 @@ package came from.
 Recorded honestly, because the procedure above is not fully met yet, and because what it
 has been used for changed on 2026-12-28.
 
-  - The key was generated on 2026-12-27 in the cloud build sandbox this work is being
-    done in, with **no passphrase**, and its revocation certificate is on the same
-    filesystem. That is a working key, not a custody arrangement.
+  - The key was generated on 2026-12-27 in the cloud build sandbox this work started in, with **no
+    passphrase** and its revocation certificate on the same filesystem. That was a working key, not
+    a custody arrangement. On 2027-01-02 the sandbox was retired, and its copy went with it. The
+    secret half had been exported, wrapped, and handed to the owner; it now lives on the owner's
+    laptop, passphrase-protected, with the custody copies in §4, and it is the same key —
+    `7B5704606FCE451848A2787197CAE3EB68F8D844`, the fingerprint every installed system pins.
+    Adoption rather than rotation is what kept 1.4.1 through 1.4.3 working without re-anchoring.
+    §2 records the exposure on the way over and what closed it.
   - It is now in production use. The published suite is
     `https://raw.githubusercontent.com/Morii-OS/mori-os/archive/debian`, `trixie-nightly`,
     34 packages, signed by the subkey in §1; the last publish is branch commit
@@ -191,22 +264,30 @@ has been used for changed on 2026-12-28.
     `mori-update` whether they notice. So the cost of regenerating this key is no longer
     nothing: it is the §5 primary rotation, with the keyring update having to reach every
     system before the old key stops being believed.
-  - What is still outstanding, in the order that matters: generate the production key on the
-    owner's own media with a passphrase, or decide deliberately to keep this one; copy the
-    secret export and the revocation certificate to two physical copies stored apart; write
-    down who the custodian is. Until that is done, §4 describes an intention rather than a
-    state, and every republish depends on this one sandbox staying readable.
+  - What is still outstanding, in the order that matters: move one of the two custody copies onto
+    media that is not this laptop's disk — §4 explains why two copies on one disk count as one —
+    and repeat that whenever the passphrase rotates. The expiry is a date, not a maybe: run §5's
+    subkey rotation before 2027-12-27, while there is still an archive signed by the old subkey for
+    systems to update through. Access is still one person — the owner, on the host named in §2 — so
+    the two-custodian note in §4 has never been needed.
   - If the owner chooses to replace this key rather than adopt it, that is §5's primary
     rotation and must be written here as a transition — the old fingerprint, the reason, the
     deadline, and the keyring package that introduces the new one — not a silent regeneration.
     Every image and installed system pins `7B5704606FCE451848A2787197CAE3EB68F8D844`.
-  - `APT_SIGNING_KEY` is not configured as a CI secret, and the available token cannot read
-    the secrets list to check (403), so publishing happens on this host through
-    `debian/ci/publish-archive-job.sh`, which imports the key into a throwaway `GNUPGHOME`,
-    asserts it is the key the shipped keyring names, and refuses to push otherwise. Moving
-    signing into CI is the option that makes a nightly publish possible; keeping it on one
-    host is the option that keeps the secret off somebody else's runner. That is the owner's
-    call, and §3 says the second is the intended steady state.
+  - `APT_SIGNING_KEY` and `ARCHIVE_PUSH_TOKEN` are configured as secrets on
+    `Morii-OS/mori-packaging` (both set 2027-01-02), and **no workflow uses them**: `build.yml`
+    triggers on pushes to `main`, a nightly schedule, and `workflow_dispatch`, its `publish` job
+    points at Cloudflare R2 credentials that do not exist, and nothing calls
+    `debian/ci/publish-archive-job.sh`. So publishing happens on this host — `debian/publish.sh
+    --sign` for the suite, `debian/ci/publish-archive.sh` for the branch — which is §3's intended
+    steady state rather than a stopgap. Two things follow. The `APT_SIGNING_KEY` in Actions is a
+    copy of the secret half on somebody else's infrastructure that no job reads, and its value
+    predates the passphrase rotation in §2; §3 tolerates that only while the key is short-lived,
+    single-purpose and reproducible from the custody copy, and deleting it costs nothing while CI
+    publishing does not exist. That is the owner's call, so it is recorded rather than made here.
+    And if CI publishing is ever taken up, `publish-archive-job.sh` is the entry point: it imports
+    the key into a throwaway `GNUPGHOME`, asserts it is the key the shipped keyring names, and
+    refuses to push otherwise.
   - Where each check runs, and why. `debian/ci/test-mori-update.sh` reads its key
     identifiers out of the installed keyring package and needs no secret half, so it
     runs in CI on every push to the archive. `debian/ci/test-iso-archive.sh` needs
