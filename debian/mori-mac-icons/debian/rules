@@ -2,10 +2,19 @@
 # Everything in icons/ is pre-rendered by tools/build-theme.py, so the build
 # only assembles and checks the tree.
 
+# -e so a failing command in a recipe fails the build, -o pipefail so the check
+# below cannot be silenced by the pipe into sed. Without both, debhelper's default
+# /bin/sh -c reports success for a pipeline whose first stage failed.
+SHELL := /bin/bash
+.SHELLFLAGS := -o pipefail -ec
+
 %:
 	dh $@
 
 # Fails loudly if a size directory ever holds a file of another pixel size,
-# which is the defect this theme exists to avoid.
+# which is the defect this theme exists to avoid. The path is quoted because it
+# runs under a checkout whose parent directory contains a space, and unquoted
+# make passed "$(CURDIR)" up to the first space and the audit ran against a
+# directory that does not exist.
 execute_after_dh_installdirs:
-	python3 -I tools/verify-theme.py $(CURDIR)/icons/Mori-Mac | sed -n '1,4p'
+	python3 -I tools/verify-theme.py "$(CURDIR)/icons/Mori-Mac" | sed -n '/pixel-size audit/,/^$$/p'
