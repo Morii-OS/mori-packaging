@@ -216,14 +216,24 @@ sed -n '/-----BEGIN PGP PUBLIC KEY BLOCK-----/,/-----END PGP PUBLIC KEY BLOCK---
 gpg --homedir /tmp/scratch-home --import /tmp/mori-revoke.asc   # never into the signing home
 ```
 
-What revocation then does, measured on gnupg 2.2.27 against the published archive rather than
-assumed, and this is the part an incident plan has to get right:
+What revocation then does, measured rather than assumed — `gpgv` on gnupg 2.2.27 for the cloud-era
+measurement, and apt 3.0.4 with `/usr/bin/sqv` on the owner's laptop on 2027-01-02 — and this is the
+part an incident plan has to get right:
 
-  - `apt-get update` refuses. It reads gpgv's status lines, reports
-    `The following signatures were invalid: REVKEYSIG …` and `E: The repository … is not
-    signed`, and installs nothing further from it.
-  - `mori-update` refuses, from version 2 onward, because it parses `REVKEYSIG` and
-    `EXPKEYSIG` for the same reason apt does.
+  - `apt-get update` refuses, but the sentence it uses depends on which verifier that apt calls.
+    Against gpgv it surfaces the status token: `The following signatures were invalid: REVKEYSIG …`
+    followed by `E: The repository … is not signed`. Against `sqv`, which is what trixie's apt 3.0
+    runs, it names the key instead: `Sub-process /usr/bin/sqv returned an error code (1), error
+    message is: Signing key on 7B5704606FCE451848A2787197CAE3EB68F8D844 is bad: Invalid key:
+    "certificate is revoked"`. Both install nothing further. The practical consequence for an
+    incident: searching a trixie machine's `apt` output for `REVKEYSIG` finds nothing, so
+    `debian/ci/key-custody-check.sh` accepts either wording and attributes the refusal to the
+    revocation by running the same apt twice — once with the revoked fixture, once with the shipped
+    keyring, which has to succeed.
+  - `mori-update` refuses, and does not care which wording apt uses: it verifies the `InRelease` it
+    fetched with its own `gpgv --status-fd 1` run and raises on the `REVKEYSIG` and `EXPKEYSIG`
+    statuses, which `debian/mori-update/usr/sbin/mori-update` documents as the reason the exit code is
+    not the question. The status line below is what that check reads.
   - `gpgv` **does not** refuse. Its exit code is 0 and its prose says `Good signature`; the
     revocation appears only as a `[GNUPG:] REVKEYSIG` status line. Anything written against
     the exit code — a shell one-liner, a check script, a mirror's verification hook — is
